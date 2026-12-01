@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Componenta\RateLimiter\Tests;
 
 use Componenta\RateLimiter\Backend\InMemoryBackend;
-use Componenta\RateLimiter\Policy\{FixedWindowPolicy, SlidingWindowLogPolicy, TokenBucketPolicy};
+use Componenta\RateLimiter\Policy\{FixedWindowPolicy, GcraPolicy, SlidingWindowCounterPolicy, SlidingWindowLogPolicy, TokenBucketPolicy};
 use Componenta\RateLimiter\RateLimiter;
 use Componenta\RateLimiter\RateLimitSnapshot;
 use PHPUnit\Framework\Assert;
@@ -34,14 +34,23 @@ final class RetryBoundaryScenarios
 
     public static function run(): int
     {
+        return self::runPolicies(false) + self::runPolicies(true);
+    }
+
+    public static function runPolicies(bool $extended): int
+    {
         self::$checks = 0;
         $policies = [];
         for ($capacity = 1; $capacity <= 3; ++$capacity) {
             for ($period = 1; $period <= 4; ++$period) {
-                $policies[] = new FixedWindowPolicy($capacity, $period);
-                $policies[] = new SlidingWindowLogPolicy($capacity, $period);
+                if ($extended) {
+                    $policies[] = new SlidingWindowCounterPolicy($capacity, $period);
+                } else {
+                    $policies[] = new FixedWindowPolicy($capacity, $period);
+                    $policies[] = new SlidingWindowLogPolicy($capacity, $period);
+                }
                 for ($rate = 1; $rate <= 3; ++$rate) {
-                    $policies[] = new TokenBucketPolicy($capacity, $rate, $period);
+                    $policies[] = $extended ? new GcraPolicy($capacity, $rate, $period) : new TokenBucketPolicy($capacity, $rate, $period);
                 }
             }
         }

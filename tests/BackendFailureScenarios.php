@@ -6,7 +6,7 @@ namespace Componenta\RateLimiter\Tests;
 
 use Componenta\RateLimiter\Backend\InMemoryBackend;
 use Componenta\RateLimiter\Exception\{BackendCapacityException, BackendFailureException, ClockRegressionException, IndeterminateOperationException, InvalidStoredStateException, PolicyMismatchException, RateLimiterExceptionInterface, UnsupportedPolicyException};
-use Componenta\RateLimiter\Policy\{FixedWindowPolicy, SlidingWindowLogPolicy, TokenBucketPolicy};
+use Componenta\RateLimiter\Policy\{FixedWindowPolicy, GcraPolicy, SlidingWindowCounterPolicy, SlidingWindowLogPolicy, TokenBucketPolicy};
 use Componenta\RateLimiter\RateLimiter;
 use DateTimeImmutable;
 use Error;
@@ -72,7 +72,8 @@ final class BackendFailureScenarios
 
     private static function failureMatrix(): void
     {
-        foreach ([new FixedWindowPolicy(2, 10), new SlidingWindowLogPolicy(2, 10), new TokenBucketPolicy(2, 2, 10)] as $policy) {
+        foreach ([new FixedWindowPolicy(2, 10), new SlidingWindowLogPolicy(2, 10), new TokenBucketPolicy(2, 2, 10),
+            new SlidingWindowCounterPolicy(2, 5), new GcraPolicy(2, 2, 10)] as $policy) {
             $clock = new class implements ClockInterface {
                 public DateTimeImmutable $date;
                 public ?Throwable $failure = null;

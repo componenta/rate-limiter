@@ -6,7 +6,7 @@ namespace Componenta\RateLimiter\Tests;
 
 use Componenta\RateLimiter\Backend\InMemoryBackend;
 use Componenta\RateLimiter\Exception\BackendFailureException;
-use Componenta\RateLimiter\Policy\{FixedWindowPolicy, SlidingWindowLogPolicy, TokenBucketPolicy};
+use Componenta\RateLimiter\Policy\{FixedWindowPolicy, GcraPolicy, SlidingWindowCounterPolicy, SlidingWindowLogPolicy, TokenBucketPolicy};
 use Componenta\RateLimiter\RateLimiter;
 use PHPUnit\Framework\Assert;
 use RuntimeException;
@@ -113,8 +113,9 @@ final class ExtremeTimeScenarios
     private static function timeBounds(): void
     {
         $m = 4503599627370495;
-        // All three policies have a recovery horizon of 2 ms.
-        foreach ([new FixedWindowPolicy(1, 2), new SlidingWindowLogPolicy(1, 2), new TokenBucketPolicy(1, 1, 2)] as $policy) {
+        // All five policies have a recovery horizon of 2 ms.
+        foreach ([new FixedWindowPolicy(1, 2), new SlidingWindowLogPolicy(1, 2), new TokenBucketPolicy(1, 1, 2),
+            new SlidingWindowCounterPolicy(1, 1), new GcraPolicy(1, 1, 2)] as $policy) {
             $clock = new TestClock();
             $limiter = new RateLimiter('bound', $policy, new InMemoryBackend($clock, 1, 1));
             $clock->ms = $m - 4;

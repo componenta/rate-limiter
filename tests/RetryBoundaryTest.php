@@ -4,4 +4,5 @@ declare(strict_types=1);
 
 use Componenta\RateLimiter\Tests\RetryBoundaryScenarios;
 
-it('reports the earliest possible retry and full recovery across exhaustive short traces', fn () => RetryBoundaryScenarios::run());
+it('honors exact retry and reset boundaries for fixed, log and token policies across exhaustive short traces', fn () => RetryBoundaryScenarios::runPolicies(false));
+it('honors exact retry and reset boundaries for counter and GCRA policies across exhaustive short traces', fn () => RetryBoundaryScenarios::runPolicies(true));
