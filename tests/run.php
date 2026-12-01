@@ -2,6 +2,18 @@
 
 declare(strict_types=1);
 
+error_reporting(E_ALL);
+$firstDiagnostic = null;
+set_error_handler(static function (int $severity, string $message, string $file, int $line) use (&$firstDiagnostic): bool {
+    if ((error_reporting() & $severity) === 0) {
+        return false;
+    }
+    $error = new ErrorException($message, 0, $severity, $file, $line);
+    // Keep the failure visible even if code under test catches the exception.
+    $firstDiagnostic ??= $error;
+    throw $error;
+});
+
 require __DIR__ . '/bootstrap.php';
 require __DIR__ . '/TestClock.php';
 require __DIR__ . '/Scenarios.php';
@@ -24,6 +36,7 @@ require __DIR__ . '/MixedBudgetScenarios.php';
 require __DIR__ . '/ForeignExpiryScenarios.php';
 require __DIR__ . '/ExtendedPolicyScenarios.php';
 require __DIR__ . '/CompositeScenarios.php';
+require __DIR__ . '/LogicalBudgetScenarios.php';
 
 $count = \Componenta\RateLimiter\Tests\Scenarios::run() + \Componenta\RateLimiter\Tests\WeightedLogScenarios::run()
     + \Componenta\RateLimiter\Tests\ExpiryScenarios::run()
@@ -43,5 +56,9 @@ $count = \Componenta\RateLimiter\Tests\Scenarios::run() + \Componenta\RateLimite
     + \Componenta\RateLimiter\Tests\MixedBudgetScenarios::run()
     + \Componenta\RateLimiter\Tests\ForeignExpiryScenarios::run()
     + \Componenta\RateLimiter\Tests\ExtendedPolicyScenarios::run()
-    + \Componenta\RateLimiter\Tests\CompositeScenarios::run();
+    + \Componenta\RateLimiter\Tests\CompositeScenarios::run()
+    + \Componenta\RateLimiter\Tests\LogicalBudgetScenarios::run();
+if ($firstDiagnostic !== null) {
+    throw $firstDiagnostic;
+}
 echo "OK: {$count} assertions\n";

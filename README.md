@@ -110,6 +110,6 @@ php tools/bench-bulk-expiry.php # partial expiration of a large active log
 php tools/bench-policy-identity.php # repeated operations with reused policies
 ```
 
-The same deterministic contract scenarios and model comparisons run via Pest and an autonomous PHP runner. The autonomous runner uses the installed PSR-20 contract if available; otherwise a test-only equivalent interface permits execution without Composer. PHPStan, coverage, mutation and phpbench are separate checks. CI is configured for PHP 8.4 and 8.5. Coverage and mutation thresholds are targets, not a claim that the current build has achieved them.
+The same deterministic contract scenarios and model comparisons run via Pest and an autonomous PHP runner. Pest fails on reported test issues, and the standalone runner treats unsuppressed PHP diagnostics as failures even if caught by code under test. Correct return values alone cannot hide warnings or notices. The autonomous runner uses the installed PSR-20 contract if available; otherwise a test-only equivalent interface permits execution without Composer. PHPStan, coverage, mutation and phpbench are separate checks. CI is configured for PHP 8.4 and 8.5. Coverage and mutation thresholds are targets, not a claim that the current build has achieved them.
 
 MIT.
