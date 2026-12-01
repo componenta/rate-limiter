@@ -7,7 +7,7 @@ namespace Componenta\RateLimiter\Tests;
 use Componenta\RateLimiter\Backend\InMemoryBackend;
 use Componenta\RateLimiter\BucketKey;
 use Componenta\RateLimiter\Exception\PolicyMismatchException;
-use Componenta\RateLimiter\Policy\{FixedWindowPolicy, SlidingWindowLogPolicy, TokenBucketPolicy};
+use Componenta\RateLimiter\Policy\{FixedWindowPolicy, GcraPolicy, SlidingWindowCounterPolicy, SlidingWindowLogPolicy, TokenBucketPolicy};
 use Componenta\RateLimiter\{RateLimitBackendInterface, RateLimitResult, RateLimitSnapshot};
 use InvalidArgumentException;
 use PHPUnit\Framework\Assert;
@@ -65,6 +65,9 @@ final class BackendConformance
             [new FixedWindowPolicy(4, 8), new FixedWindowPolicy(5, 8), 8, 8, 2, 8],
             [new SlidingWindowLogPolicy(4, 8), new SlidingWindowLogPolicy(5, 8), 8, 8, 2, 8],
             [new TokenBucketPolicy(4, 2, 4), new TokenBucketPolicy(5, 2, 4), 6, 2, 0, 8],
+            [new GcraPolicy(4, 2, 4), new GcraPolicy(5, 2, 4), 6, 2, 0, 8],
+            // A one-millisecond window is aligned for every valid initial instant.
+            [new SlidingWindowCounterPolicy(4, 1), new SlidingWindowCounterPolicy(5, 1), 2, 2, 2, 2],
         ] as [$policy, $changed, $initialReset, $retry, $afterRetry, $afterReset]) {
             [$backend, $advance] = $fixture();
             $key = BucketKey::from('conformance', 'x');

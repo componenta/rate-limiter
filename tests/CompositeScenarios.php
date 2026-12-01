@@ -285,6 +285,75 @@ final class CompositeScenarios
         self::throws(InvalidArgumentException::class, fn () => $limiter->consume($a, $a));
     }
 
+    /** Exercise reconstruction from malformed object layouts, not only constructor calls. */
+    private static function serialization(): void
+    {
+        $key = BucketKey::from('scope', 'subject');
+        $snapshot = new RateLimitSnapshot(5, 2, 10);
+        $policies = [
+            new FixedWindowPolicy(5, 8), new SlidingWindowLogPolicy(5, 8),
+            new SlidingWindowCounterPolicy(5, 8), new TokenBucketPolicy(5, 2, 8),
+            new GcraPolicy(5, 2, 8),
+        ];
+        $a = new RateLimitCharge($key, $policies[0], 2);
+        $b = new RateLimitCharge(BucketKey::from('scope', 'other'), $policies[1], 3);
+        $full = new RateLimitSnapshot(5, 5, 0);
+        $cases = [
+            [new RateLimitBatch($a, $b), ['charges' => [$a, $b]]],
+            [new CompositeRateLimitResult(true, [$snapshot], 0), ['accepted' => true, 'snapshots' => [$snapshot], 'retryAfterMilliseconds' => 0]],
+            [new CompositeRateLimitResult(false, [$full, $snapshot], 9), ['accepted' => false, 'snapshots' => [$full, $snapshot], 'retryAfterMilliseconds' => 9]],
+        ];
+        foreach ($policies as $policy) {
+            $cases[] = [new RateLimitCharge($key, $policy, 2), ['key' => $key, 'policy' => $policy, 'cost' => 2]];
+        }
+        // Fixtures contain only locally constructed known value objects.
+        $payload = static fn (string $class, array $fields): string
+            => sprintf('O:%d:"%s":%s', strlen($class), $class, substr(serialize($fields), 2));
+        foreach ($cases as [$value, $fields]) {
+            $class = $value::class;
+            $encoded = serialize($value);
+            self::same($encoded, $payload($class, $fields));
+            foreach ([$encoded, $payload($class, array_reverse($fields, true))] as $input) {
+                self::same(serialize(unserialize($input)), $encoded);
+            }
+            foreach (array_keys($fields) as $name) {
+                $missing = $fields;
+                unset($missing[$name]);
+                foreach ([$missing, $missing + ['unexpected' => 1], array_replace($fields, [$name => null])] as $bad) {
+                    self::throws(InvalidArgumentException::class, fn () => unserialize($payload($class, $bad)));
+                }
+            }
+            self::throws(InvalidArgumentException::class, fn () => unserialize($payload($class, $fields + ['unexpected' => 1])));
+        }
+
+        $charge = ['key' => $key, 'policy' => $policies[0], 'cost' => 2];
+        foreach ([
+            'key' => [$snapshot, [], 'x'],
+            'policy' => [$key, $snapshot, 1, []],
+            'cost' => [-1, 0, 6, PHP_INT_MAX, '2', 2.0, false],
+        ] as $name => $badValues) {
+            foreach ($badValues as $bad) {
+                self::throws(InvalidArgumentException::class, fn () => unserialize($payload(RateLimitCharge::class, array_replace($charge, [$name => $bad]))));
+            }
+        }
+        foreach ([[], [$a, $a], [$a, new RateLimitCharge($key, $policies[1])], [$a, 1], ['named' => $a], 'x'] as $bad) {
+            self::throws(InvalidArgumentException::class, fn () => unserialize($payload(RateLimitBatch::class, ['charges' => $bad])));
+        }
+        $decision = ['accepted' => false, 'snapshots' => [$full, $snapshot], 'retryAfterMilliseconds' => 10];
+        foreach ([
+            'accepted' => [true, 'false', 0],
+            'snapshots' => [[], [1], [$full], ['named' => $snapshot], 'x'],
+            'retryAfterMilliseconds' => [-1, 0, 11, '10', 10.0, false],
+        ] as $name => $badValues) {
+            foreach ($badValues as $bad) {
+                self::throws(InvalidArgumentException::class, fn () => unserialize($payload(CompositeRateLimitResult::class, array_replace($decision, [$name => $bad]))));
+            }
+        }
+        foreach ([0, -1, 4503599627370496, PHP_INT_MAX] as $bound) {
+            self::throws(InvalidArgumentException::class, fn () => new InMemoryBackend(new TestClock(), 1, 1, 1, $bound));
+        }
+    }
+
     public static function run(): int
     {
         self::$checks = 0;
@@ -293,6 +362,7 @@ final class CompositeScenarios
         self::reentrancy();
         self::model();
         self::valuesAndDelegation();
+        self::serialization();
         return self::$checks;
     }
 }

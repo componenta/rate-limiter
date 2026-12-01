@@ -84,6 +84,9 @@ final class PolicySerializationScenarios
             self::rejects($class, $parameters + ['fingerprint' => $policy->fingerprint]);
         }
         self::rejects(TokenBucketPolicy::class, ['capacity' => $max, 'refillTokens' => 1, 'refillPeriodMilliseconds' => 2]);
+        self::rejects(GcraPolicy::class, ['capacity' => $max, 'refillTokens' => 1, 'refillPeriodMilliseconds' => 2]);
+        self::rejects(SlidingWindowCounterPolicy::class, ['capacity' => $max, 'windowMilliseconds' => 2]);
+        self::rejects(SlidingWindowCounterPolicy::class, ['capacity' => 1, 'windowMilliseconds' => intdiv($max, 2) + 1]);
 
         foreach (array_slice($cases, 0, 5) as [$policy, $parameters]) {
             $class = $policy::class;

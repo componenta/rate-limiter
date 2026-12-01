@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Componenta\RateLimiter\Tests;
 
 use Componenta\RateLimiter\BucketKey;
-use Componenta\RateLimiter\Policy\{FixedWindowPolicy, SlidingWindowLogPolicy, TokenBucketPolicy};
+use Componenta\RateLimiter\Policy\{FixedWindowPolicy, GcraPolicy, SlidingWindowCounterPolicy, SlidingWindowLogPolicy, TokenBucketPolicy};
 use PHPUnit\Framework\Assert;
 use RuntimeException;
 
@@ -50,6 +50,10 @@ final class CanonicalIdentityScenarios
         foreach ([
             [new FixedWindowPolicy(5, 60000), 'af04ee6e85bbe010ceea6438b310dc9a56591cea03a29608adfdd4daae10708c'],
             [new SlidingWindowLogPolicy(5, 60000), 'fd0c6287ae422ad6d5ab4e3061eaa0c5ac25188c5acf2f8114ffebe3e5177342'],
+            [new SlidingWindowCounterPolicy(5, 60000), '8b1897df4dd296bdc6ba17e23a2f219aaa6532aaddf0b6add2ab50ae875a804d'],
+            [new GcraPolicy(10, 3, 1000), '6d14100991f3f14a3a347f20ef84bd1b98a3c85d8e51da38449c3f118db9329e'],
+            [new SlidingWindowCounterPolicy($max, 1), '58eae2716d494d464dc50848bbbae06a6a5f02bbb39995397ae4641115fcf90c'],
+            [new GcraPolicy(1, $max, $max), 'b07e1a5da8d9fa25f56fbf96fa51b6c0c17e42dacbf6ab4e2492b2fdceb0454d'],
             [new TokenBucketPolicy(10, 3, 1000), 'fc1a12e070ac46bacf63e88ff58a6f9d47fc9676626eea108b9d30dc838c663e'],
             [new FixedWindowPolicy($max, 1), 'ee48f59d74c76bf0cd7339ba3f934fb210e282aecb8e21ef2ad4a60cc171b24f'],
             [new SlidingWindowLogPolicy(1, $max), '23ee7855f716003e8c1cb240330e32f1d2c1ddf71749ecd9a3aa1da42f795793'],

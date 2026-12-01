@@ -121,7 +121,7 @@ final class PublicContractScenarios
                 }
             }
         };
-        foreach ([new FixedWindowPolicy(5, 10), new SlidingWindowLogPolicy(5, 10), new TokenBucketPolicy(5, 1, 10)] as $policy) {
+        foreach ([new FixedWindowPolicy(5, 10), new SlidingWindowLogPolicy(5, 10), new TokenBucketPolicy(5, 1, 10), new SlidingWindowCounterPolicy(5, 10), new GcraPolicy(5, 1, 10)] as $policy) {
             $backend->calls = [];
             $backend->failure = null;
             $backend->snapshot = new RateLimitSnapshot(5, 1, 10);
