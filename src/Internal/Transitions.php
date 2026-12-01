@@ -5,18 +5,20 @@ declare(strict_types=1);
 namespace Componenta\RateLimiter\Internal;
 
 use Componenta\RateLimiter\Exception\InvalidStoredStateException;
-use Componenta\RateLimiter\Policy\{FixedWindowPolicy, SlidingWindowLogPolicy, TokenBucketPolicy};
+use Componenta\RateLimiter\Policy\{FixedWindowPolicy, GcraPolicy, SlidingWindowCounterPolicy, SlidingWindowLogPolicy, TokenBucketPolicy};
 use Componenta\RateLimiter\RateLimitSnapshot;
 
 /** @internal Transitions over exclusively owned state; no clock or I/O. */
 final class Transitions
 {
     /** @return array{RateLimitSnapshot, int, ?Record} */
-    public static function evaluate(FixedWindowPolicy|SlidingWindowLogPolicy|TokenBucketPolicy $policy, ?Record $record, string $fingerprint, int $now, int $cost): array
+    public static function evaluate(FixedWindowPolicy|SlidingWindowCounterPolicy|SlidingWindowLogPolicy|TokenBucketPolicy|GcraPolicy $policy, ?Record $record, string $fingerprint, int $now, int $cost): array
     {
         return match (true) {
             $policy instanceof FixedWindowPolicy => self::fixed($policy, $record, $fingerprint, $now, $cost),
             $policy instanceof SlidingWindowLogPolicy => self::sliding($policy, $record, $fingerprint, $now, $cost),
+            $policy instanceof SlidingWindowCounterPolicy => self::counter($policy, $record, $fingerprint, $now, $cost),
+            $policy instanceof GcraPolicy => self::gcra($policy, $record, $fingerprint, $now, $cost),
             default => self::token($policy, $record, $fingerprint, $now, $cost),
         };
     }
@@ -76,6 +78,75 @@ final class Transitions
         $retry = $accepted ? 0 : Limits::ceilDiv($charge - $credit, $rate);
         $snapshot = new RateLimitSnapshot($policy->capacity, intdiv($credit, $period), $reset);
         return [$snapshot, $retry, $accepted && $cost > 0 ? new Record($fingerprint, $now, $now + $reset, $credit) : null];
+    }
+
+    /** @return array{RateLimitSnapshot, int, ?Record} */
+    private static function counter(SlidingWindowCounterPolicy $policy, ?Record $record, string $fingerprint, int $now, int $cost): array
+    {
+        $window = $policy->windowMilliseconds;
+        $maximum = $policy->capacity * $window;
+        $untilBoundary = $window - $now % $window;
+        $previous = $current = 0;
+        if ($record !== null) {
+            $counters = $record->value;
+            if (!$counters instanceof WindowCounters) {
+                throw new InvalidStoredStateException('Invalid sliding-window counter payload.');
+            }
+            $windows = intdiv($now, $window) - intdiv($record->observedAt, $window);
+            if ($windows === 0) {
+                $previous = $counters->previous;
+                $current = $counters->current;
+            } elseif ($windows === 1) {
+                $previous = $counters->current;
+            }
+        }
+
+        // Represent the estimate as an exact numerator in units of 1/window.
+        // Each live count is bounded by capacity; admission bounds the sum.
+        $used = $current * $window + $previous * $untilBoundary;
+        $charge = $cost * $window;
+        $deficit = $charge - ($maximum - $used);
+        $accepted = $deficit <= 0;
+        $retry = 0;
+        if ($accepted) {
+            $current += $cost;
+            $used += $charge;
+        } else {
+            // Recover linearly until the next boundary, then the current
+            // counter becomes the previous counter and decays to zero.
+            $firstRecovery = $previous * $untilBoundary;
+            $retry = $deficit <= $firstRecovery
+                ? Limits::ceilDiv($deficit, $previous)
+                : $untilBoundary + Limits::ceilDiv($deficit - $firstRecovery, $current);
+        }
+
+        $reset = $current > 0 ? $untilBoundary + $window : ($previous > 0 ? $untilBoundary : 0);
+        $snapshot = new RateLimitSnapshot($policy->capacity, intdiv($maximum - $used, $window), $reset);
+        return [$snapshot, $retry, $accepted && $cost > 0
+            ? new Record($fingerprint, $now, $now + $reset, new WindowCounters($previous, $current))
+            : null];
+    }
+
+    /** @return array{RateLimitSnapshot, int, ?Record} */
+    private static function gcra(GcraPolicy $policy, ?Record $record, string $fingerprint, int $now, int $cost): array
+    {
+        $period = $policy->refillPeriodMilliseconds;
+        $rate = $policy->refillTokens;
+        $maximum = $policy->capacity * $period;
+        // TAT is represented by its nonnegative scaled lead over observedAt.
+        // Never multiply an absolute Unix timestamp by the rate.
+        $lead = self::integerValue($record, 0);
+        $elapsed = $now - ($record->observedAt ?? $now);
+        $lead = $elapsed >= Limits::ceilDiv($lead, $rate) ? 0 : $lead - $elapsed * $rate;
+        $charge = $cost * $period;
+        $accepted = $charge <= $maximum - $lead;
+        $retry = $accepted ? 0 : Limits::ceilDiv($charge - ($maximum - $lead), $rate);
+        if ($accepted) {
+            $lead += $charge;
+        }
+        $reset = Limits::ceilDiv($lead, $rate);
+        $snapshot = new RateLimitSnapshot($policy->capacity, intdiv($maximum - $lead, $period), $reset);
+        return [$snapshot, $retry, $accepted && $cost > 0 ? new Record($fingerprint, $now, $now + $reset, $lead) : null];
     }
 
     private static function integerValue(?Record $record, int $default): int

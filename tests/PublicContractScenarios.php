@@ -6,7 +6,7 @@ namespace Componenta\RateLimiter\Tests;
 
 use Componenta\RateLimiter\BucketKey;
 use Componenta\RateLimiter\Exception\{BackendCapacityException, BackendFailureException, IndeterminateOperationException, PolicyMismatchException, RateLimiterExceptionInterface};
-use Componenta\RateLimiter\Policy\{FixedWindowPolicy, SlidingWindowLogPolicy, TokenBucketPolicy};
+use Componenta\RateLimiter\Policy\{FixedWindowPolicy, GcraPolicy, SlidingWindowCounterPolicy, SlidingWindowLogPolicy, TokenBucketPolicy};
 use Componenta\RateLimiter\{RateLimitBackendInterface, RateLimiter, RateLimitResult, RateLimitSnapshot};
 use InvalidArgumentException;
 use PHPUnit\Framework\Assert;
@@ -95,7 +95,7 @@ final class PublicContractScenarios
             public RateLimitResult $result;
             public RateLimitSnapshot $snapshot;
 
-            public function consume(BucketKey $key, FixedWindowPolicy|SlidingWindowLogPolicy|TokenBucketPolicy $policy, int $cost): RateLimitResult
+            public function consume(BucketKey $key, FixedWindowPolicy|SlidingWindowCounterPolicy|SlidingWindowLogPolicy|TokenBucketPolicy|GcraPolicy $policy, int $cost): RateLimitResult
             {
                 $this->calls[] = ['consume', $key->digest, $policy, $cost];
                 if ($this->failure !== null) {
@@ -104,7 +104,7 @@ final class PublicContractScenarios
                 return $this->result;
             }
 
-            public function inspect(BucketKey $key, FixedWindowPolicy|SlidingWindowLogPolicy|TokenBucketPolicy $policy): RateLimitSnapshot
+            public function inspect(BucketKey $key, FixedWindowPolicy|SlidingWindowCounterPolicy|SlidingWindowLogPolicy|TokenBucketPolicy|GcraPolicy $policy): RateLimitSnapshot
             {
                 $this->calls[] = ['inspect', $key->digest, $policy];
                 if ($this->failure !== null) {
@@ -113,7 +113,7 @@ final class PublicContractScenarios
                 return $this->snapshot;
             }
 
-            public function reset(BucketKey $key, FixedWindowPolicy|SlidingWindowLogPolicy|TokenBucketPolicy $policy): void
+            public function reset(BucketKey $key, FixedWindowPolicy|SlidingWindowCounterPolicy|SlidingWindowLogPolicy|TokenBucketPolicy|GcraPolicy $policy): void
             {
                 $this->calls[] = ['reset', $key->digest, $policy];
                 if ($this->failure !== null) {

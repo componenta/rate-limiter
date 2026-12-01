@@ -1,12 +1,12 @@
 # Componenta Rate Limiter — design specification
 
-**Status:** original design specification. The core implementation follows these contracts; README and executable tests describe current capabilities. Redis, Cycle, file and HTTP adapters are separate follow-on scopes, not implemented or release-approved.
+**Status:** original design specification, amended with the extended-policy semantics below. The core implementation follows these contracts; README and executable tests describe current capabilities. Redis, Cycle, file and HTTP adapters are separate follow-on scopes, not implemented or release-approved.
 
 ## Objective and scope
 
 Provide a framework-independent, non-blocking, weighted rate-limiting library for API calls, authentication attempts, background jobs and other resource consumption. A successful consume must debit quota exactly once at the backend's atomic operation boundary; a normal denial must not debit quota. The core supports fixed windows, exact sliding-window logs and continuously replenished token buckets, with a bounded in-process reference backend, read-only inspection and explicit per-key reset. The caller owns identity selection, the work performed after acceptance, and the reaction to infrastructure failures.
 
-Non-goals for v1: asynchronous or blocking waiting, future reservations, refunds, exact-once business execution, concurrency/semaphore limits, persistent cache integration, automatic fallback, compound all-or-nothing limits, calendar windows, approximate sliding-window counters and GCRA. These are independent capabilities, not promised by the base API.
+Non-goals for v1: asynchronous or blocking waiting, future reservations, refunds, exact-once business execution, concurrency/semaphore limits, persistent cache integration, automatic fallback, compound all-or-nothing limits, calendar windows, approximate sliding-window counters and GCRA (the latter two were subsequently implemented). These are independent capabilities, not promised by the base API.
 
 ## Evidence and proposed constraints
 
@@ -164,3 +164,16 @@ Acceptance vectors (milliseconds, initially absent):
 ## Design verification already performed and limitations
 
 Read available project manifests, design skill v1.1.1, implementation-specification guidance and public library/standard documentation. Executed a design-only numerical comparison: 100,000 token-bucket transitions against Python Fraction arithmetic, 100,000 random integer-division comparisons and 132,272 near-multiple division comparisons against binary64; all assertions passed. This is not a run of PHP production code, a Redis script or the package test suite. No repository commits, production implementation, adapter compatibility tests, measured benchmarks or release were performed during the design phase. The exact local testing skill was unavailable, so its specific instructions were not claimed. The proposed public API, bounds, version floor and deferred capabilities are design choices, not previously approved user requirements.
+
+
+## Extended policies (implemented)
+
+The closed policy union also accepts SlidingWindowCounterPolicy(C, W) and GcraPolicy(C, R, P). Their fingerprints are SHA-256 of canonical decimal parameters in v1|sliding-window-counter|C|W and v1|gcra|C|R|P respectively. Existing fingerprints are unchanged.
+
+### Sliding-window counter
+
+Use Unix-aligned windows of W milliseconds. At time t, let d = t mod W, b = W - d, p = previous accepted counter and c = current accepted counter. A one-window advance rotates c into p and clears c; advancing two or more windows clears both. Store counters at the last accepted observation. The estimated usage numerator is U = c*W + p*b, with denominator W. Accept cost k iff k*W <= C*W - U. Accepted costs increment c; inspection and denial do not. Remaining units are floor((C*W-U)/W) after the decision. For denied cost, deficit D = k*W-(C*W-U) > 0. If D <= p*b, retry after ceil(D/p) milliseconds; otherwise retry after b + ceil((D-p*b)/c). The relevant denominator is positive in each branch. Full recovery occurs after b+W if c is positive, b if only p is positive, otherwise zero. This is a conservative rounding of available *estimated* quota, not an exact rolling-window guarantee. Reject configurations with C*W or 2*W exceeding M, and observations with t+2*W exceeding M.
+
+### GCRA
+
+Let B=C*P, R=refillTokens. Represent theoretical arrival time as nonnegative scaled virtual-time lead L at last accepted observation, not an absolute scaled Unix timestamp. At elapsed d, recover to zero if d >= ceil(L/R), otherwise L becomes L-d*R. Cost k adds k*P to L if k*P <= B-L. Remaining units are floor((B-L)/P). Full recovery is ceil(L/R); denial retry is ceil((k*P-(B-L))/R). Store lead at acceptance and expire when it reaches zero. The same parameter and time horizon bounds as the token bucket apply. The identity differs even though the decisions are equivalent.

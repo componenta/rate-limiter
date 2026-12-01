@@ -6,7 +6,7 @@ namespace Componenta\RateLimiter\Tests;
 
 use Componenta\RateLimiter\Backend\InMemoryBackend;
 use Componenta\RateLimiter\Exception\PolicyMismatchException;
-use Componenta\RateLimiter\Policy\{FixedWindowPolicy, SlidingWindowLogPolicy, TokenBucketPolicy};
+use Componenta\RateLimiter\Policy\{FixedWindowPolicy, GcraPolicy, SlidingWindowCounterPolicy, SlidingWindowLogPolicy, TokenBucketPolicy};
 use Componenta\RateLimiter\RateLimiter;
 use InvalidArgumentException;
 use PHPUnit\Framework\Assert;
@@ -52,6 +52,10 @@ final class PolicySerializationScenarios
             [new FixedWindowPolicy(4, 20), ['capacity' => 4, 'windowMilliseconds' => 20]],
             [new SlidingWindowLogPolicy(4, 20), ['capacity' => 4, 'windowMilliseconds' => 20]],
             [new TokenBucketPolicy(4, 2, 10), ['capacity' => 4, 'refillTokens' => 2, 'refillPeriodMilliseconds' => 10]],
+            [new SlidingWindowCounterPolicy(4, 20), ['capacity' => 4, 'windowMilliseconds' => 20]],
+            [new GcraPolicy(4, 2, 10), ['capacity' => 4, 'refillTokens' => 2, 'refillPeriodMilliseconds' => 10]],
+            [new SlidingWindowCounterPolicy($max, 1), ['capacity' => $max, 'windowMilliseconds' => 1]],
+            [new GcraPolicy(1, 1, $max), ['capacity' => 1, 'refillTokens' => 1, 'refillPeriodMilliseconds' => $max]],
             [new FixedWindowPolicy($max, 1), ['capacity' => $max, 'windowMilliseconds' => 1]],
             [new SlidingWindowLogPolicy(1, $max), ['capacity' => 1, 'windowMilliseconds' => $max]],
             [new TokenBucketPolicy(1, 1, $max), ['capacity' => 1, 'refillTokens' => 1, 'refillPeriodMilliseconds' => $max]],
@@ -81,7 +85,7 @@ final class PolicySerializationScenarios
         }
         self::rejects(TokenBucketPolicy::class, ['capacity' => $max, 'refillTokens' => 1, 'refillPeriodMilliseconds' => 2]);
 
-        foreach (array_slice($cases, 0, 3) as [$policy, $parameters]) {
+        foreach (array_slice($cases, 0, 5) as [$policy, $parameters]) {
             $class = $policy::class;
             $backend = new InMemoryBackend(new TestClock(), 1, 40);
             $limiter = new RateLimiter('policy', $policy, $backend);

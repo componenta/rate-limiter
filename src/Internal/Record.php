@@ -11,7 +11,7 @@ final readonly class Record
         public string $fingerprint,
         public int $observedAt,
         public int $expiresAt,
-        public int|WindowLog $value,
+        public int|WindowLog|WindowCounters $value,
     ) {
     }
 }

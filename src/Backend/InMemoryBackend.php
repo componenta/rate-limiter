@@ -7,7 +7,7 @@ namespace Componenta\RateLimiter\Backend;
 use Componenta\RateLimiter\BucketKey;
 use Componenta\RateLimiter\Exception\{BackendCapacityException, BackendFailureException, ClockRegressionException, InvalidStoredStateException, PolicyMismatchException, UnsupportedPolicyException};
 use Componenta\RateLimiter\Internal\{ExpiryIndex, Limits, Record, Transitions, WindowLog};
-use Componenta\RateLimiter\Policy\{FixedWindowPolicy, SlidingWindowLogPolicy, TokenBucketPolicy};
+use Componenta\RateLimiter\Policy\{FixedWindowPolicy, GcraPolicy, SlidingWindowCounterPolicy, SlidingWindowLogPolicy, TokenBucketPolicy};
 use Componenta\RateLimiter\RateLimitBackendInterface;
 use Componenta\RateLimiter\RateLimitResult;
 use Componenta\RateLimiter\RateLimitSnapshot;
@@ -58,19 +58,19 @@ final class InMemoryBackend implements RateLimitBackendInterface
         throw new LogicException('Live in-memory rate limit state cannot be restored from serialization.');
     }
 
-    public function consume(BucketKey $key, FixedWindowPolicy|SlidingWindowLogPolicy|TokenBucketPolicy $policy, int $cost): RateLimitResult
+    public function consume(BucketKey $key, FixedWindowPolicy|SlidingWindowCounterPolicy|SlidingWindowLogPolicy|TokenBucketPolicy|GcraPolicy $policy, int $cost): RateLimitResult
     {
         Limits::cost($cost, $policy->capacity);
         [$snapshot, $retry] = $this->evaluate($key, $policy, $cost);
         return new RateLimitResult($retry === 0, $snapshot, $retry);
     }
 
-    public function inspect(BucketKey $key, FixedWindowPolicy|SlidingWindowLogPolicy|TokenBucketPolicy $policy): RateLimitSnapshot
+    public function inspect(BucketKey $key, FixedWindowPolicy|SlidingWindowCounterPolicy|SlidingWindowLogPolicy|TokenBucketPolicy|GcraPolicy $policy): RateLimitSnapshot
     {
         return $this->evaluate($key, $policy, 0)[0];
     }
 
-    public function reset(BucketKey $key, FixedWindowPolicy|SlidingWindowLogPolicy|TokenBucketPolicy $policy): void
+    public function reset(BucketKey $key, FixedWindowPolicy|SlidingWindowCounterPolicy|SlidingWindowLogPolicy|TokenBucketPolicy|GcraPolicy $policy): void
     {
         $this->enter();
         try {
@@ -114,16 +114,28 @@ final class InMemoryBackend implements RateLimitBackendInterface
         $this->busy = true;
     }
 
-    /** @return array{int, string, ?Record} */
-    private function prepare(BucketKey $key, FixedWindowPolicy|SlidingWindowLogPolicy|TokenBucketPolicy $policy): array
+    private function horizon(FixedWindowPolicy|SlidingWindowCounterPolicy|SlidingWindowLogPolicy|TokenBucketPolicy|GcraPolicy $policy): int
     {
         if ($policy instanceof SlidingWindowLogPolicy && min($policy->capacity, $policy->windowMilliseconds) > $this->maxLogEntries) {
             throw new UnsupportedPolicyException('Sliding-window log exceeds the configured entry bound.');
         }
-        $horizon = $policy instanceof TokenBucketPolicy
-            ? Limits::ceilDiv($policy->capacity * $policy->refillPeriodMilliseconds, $policy->refillTokens)
-            : $policy->windowMilliseconds;
-        $now = $this->time($horizon);
+        return match (true) {
+            $policy instanceof TokenBucketPolicy, $policy instanceof GcraPolicy
+                => Limits::ceilDiv($policy->capacity * $policy->refillPeriodMilliseconds, $policy->refillTokens),
+            $policy instanceof SlidingWindowCounterPolicy => 2 * $policy->windowMilliseconds,
+            default => $policy->windowMilliseconds,
+        };
+    }
+
+    /** @return array{int, string, ?Record} */
+    private function prepare(BucketKey $key, FixedWindowPolicy|SlidingWindowCounterPolicy|SlidingWindowLogPolicy|TokenBucketPolicy|GcraPolicy $policy): array
+    {
+        return $this->prepareAt($key, $policy, $this->time($this->horizon($policy)));
+    }
+
+    /** @return array{int, string, ?Record} */
+    private function prepareAt(BucketKey $key, FixedWindowPolicy|SlidingWindowCounterPolicy|SlidingWindowLogPolicy|TokenBucketPolicy|GcraPolicy $policy, int $now): array
+    {
         $fingerprint = $policy->fingerprint;
         $record = $this->records[$key->digest] ?? null;
         if ($record !== null && $record->expiresAt <= $now) {
@@ -257,7 +269,7 @@ final class InMemoryBackend implements RateLimitBackendInterface
      * Cost zero is the internal, non-debit inspection path only.
      * @return array{RateLimitSnapshot, int}
      */
-    private function evaluate(BucketKey $key, FixedWindowPolicy|SlidingWindowLogPolicy|TokenBucketPolicy $policy, int $cost): array
+    private function evaluate(BucketKey $key, FixedWindowPolicy|SlidingWindowCounterPolicy|SlidingWindowLogPolicy|TokenBucketPolicy|GcraPolicy $policy, int $cost): array
     {
         $this->enter();
         try {

@@ -5,13 +5,13 @@ declare(strict_types=1);
 namespace Componenta\RateLimiter;
 
 use Componenta\RateLimiter\Internal\Limits;
-use Componenta\RateLimiter\Policy\{FixedWindowPolicy, SlidingWindowLogPolicy, TokenBucketPolicy};
+use Componenta\RateLimiter\Policy\{FixedWindowPolicy, GcraPolicy, SlidingWindowCounterPolicy, SlidingWindowLogPolicy, TokenBucketPolicy};
 
 final readonly class RateLimiter implements RateLimiterInterface, InspectableRateLimiterInterface, ResettableRateLimiterInterface
 {
     public function __construct(
         private string $namespace,
-        private FixedWindowPolicy|SlidingWindowLogPolicy|TokenBucketPolicy $policy,
+        private FixedWindowPolicy|SlidingWindowCounterPolicy|SlidingWindowLogPolicy|TokenBucketPolicy|GcraPolicy $policy,
         private RateLimitBackendInterface $backend,
     ) {
         Limits::identifier($namespace, 'Namespace');

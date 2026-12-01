@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Componenta\RateLimiter;
 
-use Componenta\RateLimiter\Policy\{FixedWindowPolicy, SlidingWindowLogPolicy, TokenBucketPolicy};
+use Componenta\RateLimiter\Policy\{FixedWindowPolicy, GcraPolicy, SlidingWindowCounterPolicy, SlidingWindowLogPolicy, TokenBucketPolicy};
 
 /**
  * Owns linearizable per-bucket decisions, authoritative time and logical expiry
@@ -23,7 +23,7 @@ interface RateLimitBackendInterface
      * @throws Exception\RateLimiterExceptionInterface for runtime/backend failures.
      * @throws Exception\IndeterminateOperationException when the debit may have committed.
      */
-    public function consume(BucketKey $key, FixedWindowPolicy|SlidingWindowLogPolicy|TokenBucketPolicy $policy, int $cost): RateLimitResult;
+    public function consume(BucketKey $key, FixedWindowPolicy|SlidingWindowCounterPolicy|SlidingWindowLogPolicy|TokenBucketPolicy|GcraPolicy $policy, int $cost): RateLimitResult;
 
     /**
      * Observe effective quota without reserving or debiting it, creating a record,
@@ -31,7 +31,7 @@ interface RateLimitBackendInterface
      *
      * @throws Exception\RateLimiterExceptionInterface for runtime/backend failures.
      */
-    public function inspect(BucketKey $key, FixedWindowPolicy|SlidingWindowLogPolicy|TokenBucketPolicy $policy): RateLimitSnapshot;
+    public function inspect(BucketKey $key, FixedWindowPolicy|SlidingWindowCounterPolicy|SlidingWindowLogPolicy|TokenBucketPolicy|GcraPolicy $policy): RateLimitSnapshot;
 
     /**
      * Atomically remove compatible quota state. An absent/expired bucket is a no-op;
@@ -40,5 +40,5 @@ interface RateLimitBackendInterface
      * @throws Exception\RateLimiterExceptionInterface for runtime/backend failures.
      * @throws Exception\IndeterminateOperationException when the reset may have committed.
      */
-    public function reset(BucketKey $key, FixedWindowPolicy|SlidingWindowLogPolicy|TokenBucketPolicy $policy): void;
+    public function reset(BucketKey $key, FixedWindowPolicy|SlidingWindowCounterPolicy|SlidingWindowLogPolicy|TokenBucketPolicy|GcraPolicy $policy): void;
 }
