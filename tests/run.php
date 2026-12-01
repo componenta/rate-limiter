@@ -6,6 +6,10 @@ require __DIR__ . '/bootstrap.php';
 require __DIR__ . '/TestClock.php';
 require __DIR__ . '/Scenarios.php';
 require __DIR__ . '/WeightedLogScenarios.php';
+require __DIR__ . '/ExpiryScenarios.php';
+require __DIR__ . '/ExpiryIndexScenarios.php';
 
-$count = \Componenta\RateLimiter\Tests\Scenarios::run() + \Componenta\RateLimiter\Tests\WeightedLogScenarios::run();
+$count = \Componenta\RateLimiter\Tests\Scenarios::run() + \Componenta\RateLimiter\Tests\WeightedLogScenarios::run()
+    + \Componenta\RateLimiter\Tests\ExpiryScenarios::run()
+    + \Componenta\RateLimiter\Tests\ExpiryIndexScenarios::run();
 echo "OK: {$count} assertions\n";

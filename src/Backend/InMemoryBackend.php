@@ -6,7 +6,7 @@ namespace Componenta\RateLimiter\Backend;
 
 use Componenta\RateLimiter\BucketKey;
 use Componenta\RateLimiter\Exception\{BackendCapacityException, BackendFailureException, ClockRegressionException, PolicyMismatchException, UnsupportedPolicyException};
-use Componenta\RateLimiter\Internal\{Limits, Record, Transitions};
+use Componenta\RateLimiter\Internal\{ExpiryIndex, Limits, Record, Transitions};
 use Componenta\RateLimiter\Policy\{FixedWindowPolicy, SlidingWindowLogPolicy, TokenBucketPolicy};
 use Componenta\RateLimiter\RateLimitBackendInterface;
 use Componenta\RateLimiter\RateLimitResult;
@@ -19,8 +19,7 @@ final class InMemoryBackend implements RateLimitBackendInterface
 {
     /** @var array<string, Record> */
     private array $records = [];
-    // A conservative lower bound on the next expiry. Stale earlier bounds are safe.
-    private int $nextSweepAt = 0;
+    private readonly ExpiryIndex $expiry;
     private int $highWater = 0;
     private bool $busy = false;
 
@@ -31,6 +30,7 @@ final class InMemoryBackend implements RateLimitBackendInterface
     ) {
         Limits::positive($maxKeys, 'maxKeys');
         Limits::positive($maxLogEntries, 'maxLogEntries');
+        $this->expiry = new ExpiryIndex();
     }
 
     private function __clone(): void
@@ -54,7 +54,7 @@ final class InMemoryBackend implements RateLimitBackendInterface
         $this->enter();
         try {
             $this->prepare($key, $policy);
-            unset($this->records[$key->digest]);
+            $this->forget($key->digest);
         } finally {
             $this->busy = false;
         }
@@ -85,7 +85,7 @@ final class InMemoryBackend implements RateLimitBackendInterface
         });
         $record = $this->records[$key->digest] ?? null;
         if ($record !== null && $record->expiresAt <= $now) {
-            unset($this->records[$key->digest]);
+            $this->forget($key->digest);
             $record = null;
         }
         if ($record !== null && $record->fingerprint !== $fingerprint) {
@@ -117,24 +117,24 @@ final class InMemoryBackend implements RateLimitBackendInterface
         return $now;
     }
 
+    private function forget(string $digest): void
+    {
+        unset($this->records[$digest]);
+        $this->expiry->remove($digest);
+    }
+
     private function ensureSpace(int $now): void
     {
         if (count($this->records) < $this->maxKeys) {
             return;
         }
-        if ($now >= $this->nextSweepAt) {
-            $this->nextSweepAt = Limits::MAX;
-            foreach ($this->records as $digest => $record) {
-                if ($record->expiresAt <= $now) {
-                    unset($this->records[$digest]);
-                } else {
-                    $this->nextSweepAt = min($this->nextSweepAt, $record->expiresAt);
-                }
-            }
-        }
-        if (count($this->records) >= $this->maxKeys) {
+        $expired = $this->expiry->expiredKey($now);
+        if ($expired === null) {
             throw new BackendCapacityException('No space for another active bucket.');
         }
+        // One expired bucket is enough for the new insertion. Reclaim others
+        // lazily so even simultaneous expiry cannot require a bulk sweep.
+        $this->forget($expired);
     }
 
     /**
@@ -152,7 +152,7 @@ final class InMemoryBackend implements RateLimitBackendInterface
             [$snapshot, $retry, $next] = Transitions::evaluate($policy, $record, $fingerprint, $now, $cost);
             if ($next !== null) {
                 $this->records[$key->digest] = $next;
-                $this->nextSweepAt = min($this->nextSweepAt, $next->expiresAt);
+                $this->expiry->set($key->digest, $next->expiresAt);
             }
             return [$snapshot, $retry];
         } finally {

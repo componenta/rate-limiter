@@ -14,3 +14,4 @@ it('preserves active quota under capacity pressure and reclaims earlier expirati
 it('honors direct backend contracts and immutable result snapshots', static fn () => Scenarios::contractEdges());
 it('matches mixed consume, inspect and reset traces across independent keys', static fn () => Scenarios::mixedModel());
 it('matches an independent weighted-log oracle at extreme capacities and across prefix wraparound', static fn () => \Componenta\RateLimiter\Tests\WeightedLogScenarios::run());
+it('reclaims only expired buckets under mixed policies and capacity pressure', static fn () => \Componenta\RateLimiter\Tests\ExpiryScenarios::run());
