@@ -8,6 +8,8 @@ use Componenta\RateLimiter\Backend\InMemoryBackend;
 use Componenta\RateLimiter\Policy\SlidingWindowLogPolicy;
 use Componenta\RateLimiter\RateLimiter;
 use PHPUnit\Framework\Assert;
+use Random\Engine\Mt19937;
+use Random\Randomizer;
 use RuntimeException;
 
 final class WeightedLogScenarios
@@ -26,14 +28,14 @@ final class WeightedLogScenarios
                 // Force the cumulative prefix across its modulus while older entries remain.
                 $sequence = [[0, $max - 2], [1, 1], [1, 1], [1, $max - 2], [0, 1], [0, 2], [0, 3], [1, 1], [0, 1], [1, 1]];
             }
-            mt_srand(2317 + $window);
+            $random = new Randomizer(new Mt19937(2317 + $window));
             for ($i = 0; $i < 5000; ++$i) {
-                $sequence[] = [mt_rand(0, 3), match (mt_rand(0, 5)) {
+                $sequence[] = [$random->getInt(0, 3), match ($random->getInt(0, 5)) {
                     0 => $capacity,
                     1 => $capacity - 1,
                     2 => intdiv($capacity, 2),
                     3 => 1,
-                    default => mt_rand(1, min(100, $capacity)),
+                    default => $random->getInt(1, min(100, $capacity)),
                 }];
             }
             foreach ($sequence as [$elapsed, $cost]) {

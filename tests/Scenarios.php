@@ -15,6 +15,8 @@ use DateTimeImmutable;
 use PHPUnit\Framework\Assert;
 use InvalidArgumentException;
 use Psr\Clock\ClockInterface;
+use Random\Engine\Mt19937;
+use Random\Randomizer;
 use RuntimeException;
 use Throwable;
 
@@ -290,19 +292,19 @@ final class Scenarios
     {
         // Independent model: track accepted events, and integrate token credits
         // at every clock tick instead of deriving the next persisted record.
-        mt_srand(74219);
+        $random = new Randomizer(new Mt19937(74219));
         foreach ([new FixedWindowPolicy(7, 11), new SlidingWindowLogPolicy(7, 11), new TokenBucketPolicy(7, 3, 5)] as $policy) {
             $clock = new TestClock();
             $limiter = new RateLimiter('mixed', $policy, new InMemoryBackend($clock, 3, 11));
             $events = [[], [], []];
             $credits = [35, 35, 35];
             for ($i = 0; $i < 3000; ++$i) {
-                $elapsed = mt_rand(0, 7);
+                $elapsed = $random->getInt(0, 7);
                 $clock->ms += $elapsed;
                 $now = $clock->ms;
-                $key = mt_rand(0, 2);
-                $operation = mt_rand(0, 7);
-                $cost = mt_rand(1, 7);
+                $key = $random->getInt(0, 2);
+                $operation = $random->getInt(0, 7);
+                $cost = $random->getInt(1, 7);
                 foreach ($events as $k => $list) {
                     if ($policy instanceof FixedWindowPolicy) {
                         if ($list !== [] && $now >= $list[0] + 11) {
@@ -365,7 +367,7 @@ final class Scenarios
 
     public static function models(): void
     {
-        mt_srand(9173);
+        $random = new Randomizer(new Mt19937(9173));
         foreach ([1, 2, 7, 19] as $capacity) {
             $clock = new TestClock();
             $window = 17;
@@ -373,10 +375,10 @@ final class Scenarios
             $limiter = new RateLimiter('rolling', new SlidingWindowLogPolicy($capacity, $window), $backend);
             $events = [];
             for ($i = 0; $i < 3000; ++$i) {
-                $clock->ms += mt_rand(0, 4);
+                $clock->ms += $random->getInt(0, 4);
                 $now = $clock->ms;
                 $events = array_values(array_filter($events, static fn (int $t): bool => $t > $now - $window));
-                $cost = mt_rand(1, $capacity);
+                $cost = $random->getInt(1, $capacity);
                 $accepted = count($events) + $cost <= $capacity;
                 $retry = $accepted ? 0 : $events[count($events) + $cost - $capacity - 1] + $window - $now;
                 if ($accepted) {
@@ -393,12 +395,12 @@ final class Scenarios
             // Independent small-range model: retain fractional tokens, refill one millisecond at a time.
             $credit = $capacity * $period;
             for ($i = 0; $i < 3000; ++$i) {
-                $elapsed = mt_rand(0, 23);
+                $elapsed = $random->getInt(0, 23);
                 $clock->ms += $elapsed;
                 for ($j = 0; $j < $elapsed; ++$j) {
                     $credit = min($capacity * $period, $credit + $rate);
                 }
-                $cost = mt_rand(1, $capacity);
+                $cost = $random->getInt(1, $capacity);
                 $accepted = $credit >= $cost * $period;
                 if ($accepted) {
                     $credit -= $cost * $period;

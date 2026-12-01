@@ -6,6 +6,8 @@ namespace Componenta\RateLimiter\Tests;
 
 use Componenta\RateLimiter\Internal\ExpiryIndex;
 use PHPUnit\Framework\Assert;
+use Random\Engine\Mt19937;
+use Random\Randomizer;
 use RuntimeException;
 
 final class ExpiryIndexScenarios
@@ -24,19 +26,19 @@ final class ExpiryIndexScenarios
         $index = new ExpiryIndex();
         $oracle = [];
         $count = 0;
-        mt_srand(123903);
+        $random = new Randomizer(new Mt19937(123903));
         for ($i = 0; $i < 25_000; ++$i) {
-            $key = 'k' . mt_rand(0, 149);
-            if (mt_rand(0, 2) === 0) {
+            $key = 'k' . $random->getInt(0, 149);
+            if ($random->getInt(0, 2) === 0) {
                 $index->remove($key);
                 unset($oracle[$key]);
             } else {
-                $deadline = mt_rand(1, 200);
+                $deadline = $random->getInt(1, 200);
                 $index->set($key, $deadline);
                 $oracle[$key] = $deadline;
             }
             $min = $oracle === [] ? null : min($oracle);
-            $now = mt_rand(0, 205);
+            $now = $random->getInt(0, 205);
             $expired = $index->expiredKey($now);
             self::same($expired === null, $min === null || $min > $now);
             ++$count;

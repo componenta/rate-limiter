@@ -9,6 +9,8 @@ use Componenta\RateLimiter\Exception\{BackendCapacityException, PolicyMismatchEx
 use Componenta\RateLimiter\Policy\{FixedWindowPolicy, SlidingWindowLogPolicy, TokenBucketPolicy};
 use Componenta\RateLimiter\RateLimiter;
 use PHPUnit\Framework\Assert;
+use Random\Engine\Mt19937;
+use Random\Randomizer;
 use RuntimeException;
 
 final class ExpiryScenarios
@@ -32,14 +34,14 @@ final class ExpiryScenarios
         /** @var array<int, array{int, list<int>}> $buckets */
         $buckets = [];
         $count = 0;
-        mt_srand(170492);
+        $random = new Randomizer(new Mt19937(170492));
         for ($i = 0; $i < 25_000; ++$i) {
-            $clock->ms += mt_rand(0, 3) === 0 ? mt_rand(1, 4) : 0;
+            $clock->ms += $random->getInt(0, 3) === 0 ? $random->getInt(1, 4) : 0;
             $now = $clock->ms;
-            $subject = mt_rand(0, 24);
-            $policy = mt_rand(0, 2);
-            $operation = mt_rand(0, 9);
-            $cost = mt_rand(1, 4);
+            $subject = $random->getInt(0, 24);
+            $policy = $random->getInt(0, 2);
+            $operation = $random->getInt(0, 9);
+            $cost = $random->getInt(1, 4);
             // Store only accepted unit-cost events. Token credit is reconstructed
             // from scratch from those events, never using a stored expiry value.
             $snapshot = static function (int $kind, array $events) use ($now): array {
