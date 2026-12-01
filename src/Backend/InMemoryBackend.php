@@ -79,11 +79,7 @@ final class InMemoryBackend implements RateLimitBackendInterface
             ? Limits::ceilDiv($policy->capacity * $policy->refillPeriodMilliseconds, $policy->refillTokens)
             : $policy->windowMilliseconds;
         $now = $this->time($horizon);
-        $fingerprint = hash('sha256', match (true) {
-            $policy instanceof FixedWindowPolicy => "v1|fixed-window|{$policy->capacity}|{$policy->windowMilliseconds}",
-            $policy instanceof SlidingWindowLogPolicy => "v1|sliding-window-log|{$policy->capacity}|{$policy->windowMilliseconds}",
-            default => "v1|token-bucket|{$policy->capacity}|{$policy->refillTokens}|{$policy->refillPeriodMilliseconds}",
-        });
+        $fingerprint = $policy->fingerprint;
         $record = $this->records[$key->digest] ?? null;
         if ($record !== null && $record->expiresAt <= $now) {
             $this->forget($key->digest);

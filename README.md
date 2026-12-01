@@ -53,7 +53,7 @@ Fixed windows can allow bursts across boundaries. Token buckets do not enforce a
 
 The immutable `RateLimitResult` contains `accepted`, `snapshot`, and `retryAfterMilliseconds`. `RateLimitSnapshot` contains `limit`, `remaining` (whole immediately available units) and `resetAfterMilliseconds` (time until full without new consumption). Retry delay is zero on acceptance; otherwise it is the earliest time that the requested cost could be available, with upward rounding. Neither time is a reservation or guarantee in the presence of competing operations.
 
-Namespaces and subject keys are case-sensitive byte strings of 1–1024 bytes. `BucketKey::from()` hashes a versioned prefix and length-prefixed components using SHA-256. Do not pass credentials or raw sensitive identifiers; derive an HMAC at the application boundary when confidentiality is needed. A policy fingerprint distinguishes active configurations. A changed policy for the same active key throws `PolicyMismatchException`; use a deliberate namespace revision when a reset is intended. Expired records are absent.
+Namespaces and subject keys are case-sensitive byte strings of 1–1024 bytes. `BucketKey::from()` hashes a versioned prefix and length-prefixed components using SHA-256. Do not pass credentials or raw sensitive identifiers; derive an HMAC at the application boundary when confidentiality is needed. Every policy exposes an immutable `fingerprint` property containing the canonical lowercase SHA-256 digest of its algorithm version and parameters. It is calculated once at construction and reused by the backend to distinguish active configurations. A changed policy for the same active key throws `PolicyMismatchException`; use a deliberate namespace revision when a reset is intended. Expired records are absent.
 
 ## Failure semantics and bounds
 
@@ -63,7 +63,7 @@ The memory backend bounds retained keys and rejects unsupported rolling-log conf
 
 ## Adapter requirements
 
-Implement linearizable per-key consume/inspect/reset within the backend's documented lifetime and consistency domain. The authoritative time sample and read/modify/write belong to that same operation boundary. A generic cache get/save pair is insufficient. Use the same policy fingerprints: SHA-256 of `v1|fixed-window|C|W`, `v1|sliding-window-log|C|W`, or `v1|token-bucket|C|R|P` with canonical decimal integers. The key digest is SHA-256 of `componenta/rl-key/v1` followed by NUL, then each component's 4-byte unsigned big-endian length and exact bytes. See the [design specification](docs/design.md) for formulas and conformance requirements. Backends may reject unsupported policies; never silently change algorithms or restore corrupt quota. Multi-key all-or-nothing consumption is outside the core contract.
+Implement linearizable per-key consume/inspect/reset within the backend's documented lifetime and consistency domain. The authoritative time sample and read/modify/write belong to that same operation boundary. A generic cache get/save pair is insufficient. Use `$policy->fingerprint` instead of reconstructing it in each PHP adapter. For non-PHP implementations or wire-format checks, its value is SHA-256 of `v1|fixed-window|C|W`, `v1|sliding-window-log|C|W`, or `v1|token-bucket|C|R|P` with canonical decimal integers. The key digest is SHA-256 of `componenta/rl-key/v1` followed by NUL, then each component's 4-byte unsigned big-endian length and exact bytes. See the [design specification](docs/design.md) for formulas and conformance requirements. Backends may reject unsupported policies; never silently change algorithms or restore corrupt quota. Multi-key all-or-nothing consumption is outside the core contract.
 
 ## Development
 
@@ -78,6 +78,7 @@ composer bench
 php tools/bench-pressure.php  # standalone capacity/rolling-log hot paths
 php tools/bench-log-retry.php # weighted denial with a long active log
 php tools/bench-expiry-churn.php # staggered expiration at capacity
+php tools/bench-policy-identity.php # repeated operations with reused policies
 ```
 
 The same deterministic contract scenarios and model comparisons run via Pest and an autonomous PHP runner. The autonomous runner uses the installed PSR-20 contract if available; otherwise a test-only equivalent interface permits execution without Composer. PHPStan, coverage, mutation and phpbench are separate checks. CI is configured for PHP 8.4 and 8.5. Coverage and mutation thresholds are targets, not a claim that the current build has achieved them.

@@ -9,6 +9,7 @@ use Componenta\RateLimiter\Policy\{FixedWindowPolicy, SlidingWindowLogPolicy, To
 /**
  * Owns atomic per-bucket decisions, authoritative time and logical expiry.
  * Implementations must not return an uncommitted acceptance or debit a denial.
+ * Use the policy's canonical fingerprint to detect incompatible active state.
  */
 interface RateLimitBackendInterface
 {

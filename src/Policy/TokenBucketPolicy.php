@@ -9,6 +9,9 @@ use InvalidArgumentException;
 
 final readonly class TokenBucketPolicy
 {
+    /** Canonical SHA-256 identity of the algorithm version and parameters. */
+    public string $fingerprint;
+
     public function __construct(
         public int $capacity,
         public int $refillTokens,
@@ -20,5 +23,6 @@ final readonly class TokenBucketPolicy
         if ($capacity > intdiv(Limits::MAX, $refillPeriodMilliseconds)) {
             throw new InvalidArgumentException('Scaled token capacity exceeds the supported range.');
         }
+        $this->fingerprint = hash('sha256', "v1|token-bucket|{$capacity}|{$refillTokens}|{$refillPeriodMilliseconds}");
     }
 }
