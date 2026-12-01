@@ -102,7 +102,7 @@ composer analyse
 composer test:standalone
 composer test:coverage   # Xdebug/PCOV required
 composer test:mutation   # Xdebug/PCOV required
-composer bench
+composer bench                      # single policies and accepted/denied batches (1–128 charges)
 php tools/bench-pressure.php  # standalone capacity/rolling-log hot paths
 php tools/bench-log-retry.php # weighted denial with a long active log
 php tools/bench-expiry-churn.php # staggered expiration at capacity

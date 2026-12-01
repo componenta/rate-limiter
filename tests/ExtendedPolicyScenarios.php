@@ -147,6 +147,17 @@ final class ExtendedPolicyScenarios
         self::throws(InvalidArgumentException::class, fn () => new SlidingWindowCounterPolicy($max, 2));
         self::throws(InvalidArgumentException::class, fn () => new GcraPolicy($max, 1, 2));
 
+        // Equality at the constructor's maximum scaled capacity and horizon
+        // is valid. The clock may reach M - 2*W exactly, not one tick later.
+        $largestWindow = intdiv($max, 2);
+        $clock = new TestClock();
+        $clock->ms = 1;
+        $maximumCounter = new RateLimiter('max-window', new SlidingWindowCounterPolicy(2, $largestWindow), new InMemoryBackend($clock, 1, 1));
+        self::same(self::result($maximumCounter->consume('x', 2)), [true, 2, 0, $max - 2, 0]);
+        self::same(self::result($maximumCounter->consume('x', 1)), [false, 2, 0, $max - 2, $largestWindow - 1 + intdiv($largestWindow, 2) + $largestWindow % 2]);
+        $clock->ms = 2;
+        self::throws(BackendFailureException::class, fn () => $maximumCounter->inspect('x'));
+
         $clock = new TestClock();
         $backend = new InMemoryBackend($clock, 2, 1);
         $counter = new RateLimiter('counter', new SlidingWindowCounterPolicy(4, 8), $backend);

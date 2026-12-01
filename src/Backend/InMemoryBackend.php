@@ -291,9 +291,9 @@ final class InMemoryBackend implements RateLimitBackendInterface, AtomicMultiBuc
             // One clock sample for the entire transaction. Planning is read-only
             // with respect to live quota; only expired state may be reclaimed.
             $now = $this->time($horizon);
-            $before = $after = $plans = [];
+            $snapshots = $plans = [];
             $retry = $neededKeys = $neededEntries = 0;
-            foreach ($batch->charges as $charge) {
+            foreach ($batch->charges as $index => $charge) {
                 $policy = $charge->policy;
                 $cost = $charge->cost;
                 $digest = $charge->key->digest;
@@ -301,14 +301,12 @@ final class InMemoryBackend implements RateLimitBackendInterface, AtomicMultiBuc
                 $addsEntry = $policy instanceof SlidingWindowLogPolicy
                     && $this->prepareLog($digest, $policy, $record, $now, $cost);
                 [$snapshot, $delay, $next] = Transitions::evaluate($policy, $record, $fingerprint, $now, $cost);
-                $after[] = $snapshot;
+                $snapshots[] = $snapshot;
                 $retry = max($retry, $delay);
                 if ($next === null) {
-                    $before[] = $snapshot;
                     continue;
                 }
-                $before[] = Transitions::evaluate($policy, $record, $fingerprint, $now, 0)[0];
-                $plans[] = [$digest, $record, $next, $cost];
+                $plans[$index] = [$charge, $record, $next];
                 if ($record === null) {
                     ++$neededKeys;
                 }
@@ -318,16 +316,21 @@ final class InMemoryBackend implements RateLimitBackendInterface, AtomicMultiBuc
             }
 
             if ($retry > 0) {
-                return new CompositeRateLimitResult(false, $before, $retry);
+                // Only a denied batch needs the pre-debit view of buckets that
+                // would otherwise have accepted. No live state has been debited.
+                foreach ($plans as $index => [$charge, $record, $next]) {
+                    $snapshots[$index] = Transitions::evaluate($charge->policy, $record, $next->fingerprint, $now, 0)[0];
+                }
+                return new CompositeRateLimitResult(false, $snapshots, $retry);
             }
 
             // Construct/validate the result and reserve all capacity before
             // mutating any live quota. Cleanup can only remove expired state.
-            $result = new CompositeRateLimitResult(true, $after, 0);
+            $result = new CompositeRateLimitResult(true, $snapshots, 0);
             $this->ensureSpace($now, $neededKeys);
             $this->ensureLogSpace($now, $neededEntries);
-            foreach ($plans as [$digest, $record, $next, $cost]) {
-                $this->commitCharge($digest, $record, $next, $cost);
+            foreach ($plans as [$charge, $record, $next]) {
+                $this->commitCharge($charge->key->digest, $record, $next, $charge->cost);
             }
             return $result;
         } finally {

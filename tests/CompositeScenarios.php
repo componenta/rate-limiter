@@ -162,6 +162,70 @@ final class CompositeScenarios
         self::same($backend->inspect($b->key, $p)->remaining, 3);
     }
 
+    private static function batchBoundaries(): void
+    {
+        $clock = new TestClock();
+        $policy = new FixedWindowPolicy(2, 10);
+        $backend = new InMemoryBackend($clock, 129, 1);
+        $limiter = new CompositeRateLimiter($backend);
+        $charges = [];
+        for ($i = 0; $i < 129; ++$i) {
+            $charges[] = new RateLimitCharge(BucketKey::from('bound', (string) $i), $policy);
+        }
+        self::same($charges[0]->cost, 1);
+        $calls = $clock->calls;
+        self::throws(BackendCapacityException::class, fn () => $limiter->consume(...$charges));
+        self::same($clock->calls, $calls);
+        $result = $limiter->consume(...array_slice($charges, 0, 128));
+        self::same($clock->calls, $calls + 1);
+        self::same(count($result->snapshots), 128);
+        self::same($result->accepted, true);
+        foreach (array_slice($charges, 0, 128) as $i => $charge) {
+            self::same(self::snapshot($result->snapshots[$i]), [2, 1, 10]);
+            self::same($backend->inspect($charge->key, $policy)->remaining, 1);
+        }
+        self::same($backend->inspect($charges[128]->key, $policy)->remaining, 2);
+
+        // A valid batch length does not imply enough space for its new keys.
+        // Check the whole batch, not just the first failing allocation.
+        $backend = new InMemoryBackend($clock, 2, 1, 2, 3);
+        $limiter = new CompositeRateLimiter($backend);
+        $a = $charges[0];
+        $b = $charges[1];
+        $c = $charges[2];
+        self::throws(BackendCapacityException::class, fn () => $limiter->consume($a, $b, $c));
+        foreach ([$a, $b, $c] as $charge) {
+            self::same($backend->inspect($charge->key, $policy)->remaining, 2);
+        }
+        self::same($limiter->consume($a)->accepted, true);
+        self::throws(BackendCapacityException::class, fn () => $limiter->consume($a, $b, $c));
+        self::same($backend->inspect($a->key, $policy)->remaining, 1);
+        self::same($backend->inspect($b->key, $policy)->remaining, 2);
+        self::same($backend->inspect($c->key, $policy)->remaining, 2);
+
+        // The largest policy horizon governs the one shared clock sample,
+        // irrespective of charge order or whether a shorter policy could fit.
+        $max = 4503599627370495;
+        foreach ([false, true] as $reverse) {
+            $clock = new TestClock();
+            $backend = new InMemoryBackend($clock, 3, 1);
+            $limiter = new CompositeRateLimiter($backend);
+            $short = RateLimitCharge::from('short', 'x', new FixedWindowPolicy(2, 1));
+            $long = RateLimitCharge::from('long', 'x', new SlidingWindowCounterPolicy(1, 2));
+            $charges = $reverse ? [$long, $short] : [$short, $long];
+            $clock->ms = $max - 4;
+            self::same($limiter->consume(...$charges)->accepted, true);
+            $clock->ms = $max - 3;
+            $calls = $clock->calls;
+            self::throws(BackendFailureException::class, fn () => $limiter->consume(...$charges));
+            self::same($clock->calls, $calls + 1);
+            // A rejected time sample must not advance high-water or change quota.
+            $clock->ms = $max - 4;
+            self::same($backend->inspect($short->key, $short->policy)->remaining, 1);
+            self::same($backend->inspect($long->key, $long->policy)->remaining, 0);
+        }
+    }
+
     private static function reentrancy(): void
     {
         $clock = new class implements ClockInterface {
@@ -359,6 +423,7 @@ final class CompositeScenarios
         self::$checks = 0;
         self::atomicDecisions();
         self::capacity();
+        self::batchBoundaries();
         self::reentrancy();
         self::model();
         self::valuesAndDelegation();
