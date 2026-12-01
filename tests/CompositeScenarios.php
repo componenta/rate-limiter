@@ -228,6 +228,58 @@ final class CompositeScenarios
         }
     }
 
+    private static function drainAndRefill(): void
+    {
+        $clock = new TestClock();
+        $backend = new InMemoryBackend($clock, 5, 2, 1, 5);
+        $limiter = new CompositeRateLimiter($backend);
+        $policies = [
+            new FixedWindowPolicy(2, 8),
+            new SlidingWindowLogPolicy(2, 8),
+            new SlidingWindowCounterPolicy(2, 4),
+            new TokenBucketPolicy(2, 1, 4),
+            new GcraPolicy(2, 1, 4),
+        ];
+        $previous = [];
+        $expected = array_fill(0, 5, [2, 0, 8]);
+        for ($cycle = 0; $cycle < 6; ++$cycle) {
+            $charges = [];
+            foreach ($policies as $i => $policy) {
+                // Use a different namespace on every cycle, so ordinary
+                // admission must reclaim expired foreign keys from the heaps.
+                $charges[] = RateLimitCharge::from('drain-' . $cycle, (string) $i, $policy, 2);
+            }
+            $result = $limiter->consume(...$charges);
+            self::same(self::result($result), [true, $expected, 0]);
+            self::same($backend->pruneExpired(5), 0);
+            foreach ($previous as $charge) {
+                self::same(self::snapshot($backend->inspect($charge->key, $charge->policy)), [2, 2, 0]);
+            }
+            $missing = RateLimitCharge::from('future', 'x', $policies[0]);
+            self::throws(BackendCapacityException::class, fn () => $limiter->consume($missing));
+            // Logical denial takes precedence over resource admission for
+            // an otherwise uncharged missing key.
+            $denied = $limiter->consume($missing, ...array_slice($charges, 0, 4));
+            self::same(self::result($denied), [false, [[2, 2, 0], ...array_slice($expected, 0, 4)], 8]);
+            self::same($backend->pruneExpired(5), 0);
+            foreach ($charges as $charge) {
+                self::same(self::snapshot($backend->inspect($charge->key, $charge->policy)), [2, 0, 8]);
+            }
+            $clock->ms += 8;
+            // Alternate explicit bounded draining and lazy reclamation by
+            // the next batch; both paths must release the final index entry.
+            if ($cycle % 2 !== 0) {
+                self::same($backend->pruneExpired(2), 2);
+                self::same($backend->pruneExpired(5), 3);
+                self::same($backend->pruneExpired(5), 0);
+                --$clock->ms;
+                self::throws(ClockRegressionException::class, fn () => $limiter->consume($missing));
+                ++$clock->ms;
+            }
+            $previous = $charges;
+        }
+    }
+
     private static function reentrancy(): void
     {
         $clock = new class implements ClockInterface {
@@ -447,6 +499,7 @@ final class CompositeScenarios
         self::atomicDecisions();
         self::capacity();
         self::batchBoundaries();
+        self::drainAndRefill();
         self::reentrancy();
         self::model();
         self::valuesAndDelegation();
