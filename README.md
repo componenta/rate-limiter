@@ -34,6 +34,30 @@ if (!$result->accepted) {
 
 Reuse the backend and limiter. The in-memory backend cannot be cloned: a shallow copy would share its mutable state and expiry index. Native PHP serialization and deserialization of the live memory backend are unsupported and throw `LogicException` (including when reached through a containing object). Reconstruct the backend explicitly; serialized objects are not a quota persistence mechanism. The backend is **not shared across processes, PHP-FPM requests or workers**; use an externally shared atomic backend for distributed enforcement. A process restart discards memory state. The clock must return authoritative UTC-compatible instants and must not go backwards at millisecond resolution. No sleeps, reservations or automatic retries are performed.
 
+## Atomic composite limits
+
+Use an optional atomic backend capability to charge several independent quotas in a single decision:
+
+```php
+use Componenta\RateLimiter\CompositeRateLimiter;
+use Componenta\RateLimiter\RateLimitCharge;
+use Componenta\RateLimiter\Policy\FixedWindowPolicy;
+use Componenta\RateLimiter\Policy\SlidingWindowLogPolicy;
+
+$composite = new CompositeRateLimiter($backend); // one atomic consistency domain
+$result = $composite->consume(
+    RateLimitCharge::from('login-ip', 'client-identifier', new FixedWindowPolicy(100, 60_000)),
+    RateLimitCharge::from('login-account', 'account-identifier', new SlidingWindowLogPolicy(5, 900_000)),
+    RateLimitCharge::from('login-global', 'all', new FixedWindowPolicy(1000, 60_000)),
+);
+
+if (!$result->accepted) {
+    // All quotas are unchanged. Retry no earlier than $result->retryAfterMilliseconds.
+}
+```
+
+All charges have distinct bucket keys; a duplicate digest is invalid even with a different policy. A charge may use a different policy and positive cost. The result contains snapshots in input order: after all debits on success, or unchanged effective quotas on denial. Its retry delay is the maximum of individual denial delays. A shared backend must implement the optional AtomicMultiBucketBackendInterface; no sequential fallback is provided. It must sample time once, preserve all per-key invariants and commit all charges atomically or none. It may reject unsupported atomic domains. The memory backend checks its configurable maxBatchSize (default 128), all policy identities and total required key/log-entry capacity before committing any debit. Expired state can be physically reclaimed during a denied or failed batch. It does not share state across workers.
+
 ## Policies
 
 | Policy | Constructor | Guarantee | State |
@@ -67,7 +91,7 @@ The backend never evicts active quota. Under key pressure it reclaims one earlie
 
 ## Adapter requirements
 
-Implement linearizable per-key consume/inspect/reset within the backend's documented lifetime and consistency domain. The authoritative time sample and read/modify/write belong to that same operation boundary. A generic cache get/save pair is insufficient. Use `$policy->fingerprint` instead of reconstructing it in each PHP adapter. For non-PHP implementations or wire-format checks, its value is SHA-256 of `v1|fixed-window|C|W`, `v1|sliding-window-log|C|W`, `v1|sliding-window-counter|C|W`, `v1|token-bucket|C|R|P`, or `v1|gcra|C|R|P` with canonical decimal integers. The key digest is SHA-256 of `componenta/rl-key/v1` followed by NUL, then each component's 4-byte unsigned big-endian length and exact bytes. See the [design specification](docs/design.md) for formulas and conformance requirements. Backends may reject unsupported policies; never silently change algorithms or restore corrupt quota. Multi-key all-or-nothing consumption is outside the core contract. The reusable `tests/BackendConformance.php` scenario suite exercises direct backend contracts without accessing implementation state. Adapter development can reuse it with a fixture supplying an isolated backend and a controllable authoritative clock. It complements (not replaces) backend-specific concurrency, persistence, failure and integration tests.
+Implement linearizable per-key consume/inspect/reset within the backend's documented lifetime and consistency domain. The authoritative time sample and read/modify/write belong to that same operation boundary. A generic cache get/save pair is insufficient. Use `$policy->fingerprint` instead of reconstructing it in each PHP adapter. For non-PHP implementations or wire-format checks, its value is SHA-256 of `v1|fixed-window|C|W`, `v1|sliding-window-log|C|W`, `v1|sliding-window-counter|C|W`, `v1|token-bucket|C|R|P`, or `v1|gcra|C|R|P` with canonical decimal integers. The key digest is SHA-256 of `componenta/rl-key/v1` followed by NUL, then each component's 4-byte unsigned big-endian length and exact bytes. See the [design specification](docs/design.md) for formulas and conformance requirements. Backends may reject unsupported policies; never silently change algorithms or restore corrupt quota. Multi-key all-or-nothing consumption is an optional AtomicMultiBucketBackendInterface capability, separate from the mandatory single-key contract. The reusable `tests/BackendConformance.php` scenario suite exercises direct backend contracts without accessing implementation state. Adapter development can reuse it with a fixture supplying an isolated backend and a controllable authoritative clock. It complements (not replaces) backend-specific concurrency, persistence, failure and integration tests.
 
 ## Development
 

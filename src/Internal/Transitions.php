@@ -8,7 +8,7 @@ use Componenta\RateLimiter\Exception\InvalidStoredStateException;
 use Componenta\RateLimiter\Policy\{FixedWindowPolicy, GcraPolicy, SlidingWindowCounterPolicy, SlidingWindowLogPolicy, TokenBucketPolicy};
 use Componenta\RateLimiter\RateLimitSnapshot;
 
-/** @internal Transitions over exclusively owned state; no clock or I/O. */
+/** @internal Plan transitions over exclusively owned state; no debit, clock or I/O. */
 final class Transitions
 {
     /** @return array{RateLimitSnapshot, int, ?Record} */
@@ -51,13 +51,14 @@ final class Transitions
         $expiry = $record->expiresAt ?? $now;
         $next = null;
         if ($accepted && $cost > 0) {
-            $log->append($now, $cost);
+            // The backend appends only after all quota and resource checks.
+            $remaining -= $cost;
             $expiry = $now + $policy->windowMilliseconds;
             $next = new Record($fingerprint, $now, $expiry, $log);
         }
         $reset = $expiry - $now;
         $retry = $accepted ? 0 : $log->retryAfter($cost - $remaining, $now, $policy->windowMilliseconds);
-        return [new RateLimitSnapshot($policy->capacity, $policy->capacity - $log->used(), $reset), $retry, $next];
+        return [new RateLimitSnapshot($policy->capacity, $remaining, $reset), $retry, $next];
     }
 
     /** @return array{RateLimitSnapshot, int, ?Record} */

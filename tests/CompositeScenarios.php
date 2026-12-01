@@ -1,0 +1,298 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Componenta\RateLimiter\Tests;
+
+use Componenta\RateLimiter\Backend\InMemoryBackend;
+use Componenta\RateLimiter\Exception\{BackendCapacityException, BackendFailureException, ClockRegressionException, PolicyMismatchException, UnsupportedPolicyException};
+use Componenta\RateLimiter\Policy\{FixedWindowPolicy, GcraPolicy, SlidingWindowCounterPolicy, SlidingWindowLogPolicy, TokenBucketPolicy};
+use Componenta\RateLimiter\{AtomicMultiBucketBackendInterface, BucketKey, CompositeRateLimiter, CompositeRateLimitResult, RateLimitBatch, RateLimitCharge, RateLimitSnapshot};
+use DateTimeImmutable;
+use InvalidArgumentException;
+use PHPUnit\Framework\Assert;
+use Psr\Clock\ClockInterface;
+use Random\Engine\Mt19937;
+use Random\Randomizer;
+use RuntimeException;
+use Throwable;
+
+final class CompositeScenarios
+{
+    private static int $checks = 0;
+
+    private static function same(mixed $actual, mixed $expected): void
+    {
+        ++self::$checks;
+        if (class_exists(Assert::class)) {
+            Assert::assertSame($expected, $actual);
+        } elseif ($actual !== $expected) {
+            throw new RuntimeException(sprintf('Expected %s, got %s', var_export($expected, true), var_export($actual, true)));
+        }
+    }
+
+    /** @param class-string<Throwable> $type */
+    private static function throws(string $type, callable $call): void
+    {
+        try {
+            $call();
+        } catch (Throwable $e) {
+            self::same($e::class, $type);
+            return;
+        }
+        throw new RuntimeException('Expected ' . $type);
+    }
+
+    /** @return array{int, int, int} */
+    private static function snapshot(RateLimitSnapshot $snapshot): array
+    {
+        return [$snapshot->limit, $snapshot->remaining, $snapshot->resetAfterMilliseconds];
+    }
+
+    /** @return array{bool, list<array{int, int, int}>, int} */
+    private static function result(CompositeRateLimitResult $result): array
+    {
+        return [$result->accepted, array_map(self::snapshot(...), $result->snapshots), $result->retryAfterMilliseconds];
+    }
+
+    private static function atomicDecisions(): void
+    {
+        $clock = new TestClock();
+        $backend = new InMemoryBackend($clock, 4, 8, 8);
+        $limiter = new CompositeRateLimiter($backend);
+        $ip = RateLimitCharge::from('ip', 'a', new FixedWindowPolicy(5, 10), 2);
+        $user = RateLimitCharge::from('user', 'b', new SlidingWindowLogPolicy(3, 8), 3);
+        $global = RateLimitCharge::from('global', 'all', new GcraPolicy(2, 1, 5), 2);
+
+        $calls = $clock->calls;
+        $first = $limiter->consume($ip, $user, $global);
+        self::same($clock->calls, $calls + 1);
+        self::same(self::result($first), [true, [[5, 3, 10], [3, 0, 8], [2, 0, 10]], 0]);
+        $calls = $clock->calls;
+        $denied = $limiter->consume($ip, $user, $global);
+        self::same($clock->calls, $calls + 1);
+        self::same(self::result($denied), [false, [[5, 3, 10], [3, 0, 8], [2, 0, 10]], 10]);
+        $clock->ms = 8;
+        self::same(self::result($limiter->consume($user, $ip, $global)),
+            [false, [[3, 3, 0], [5, 3, 2], [2, 1, 2]], 2]);
+        self::same($backend->inspect($user->key, $user->policy)->remaining, 3);
+        self::same($backend->inspect($ip->key, $ip->policy)->remaining, 3);
+        $clock->ms = 10;
+        self::same(self::result($limiter->consume($ip, $user, $global)), self::result($first));
+        self::same(self::result($first), [true, [[5, 3, 10], [3, 0, 8], [2, 0, 10]], 0]);
+
+        // A later mismatched policy must not spend an earlier eligible quota.
+        $wrong = RateLimitCharge::from('user', 'b', new FixedWindowPolicy(3, 8));
+        self::throws(PolicyMismatchException::class, fn () => $limiter->consume($ip, $wrong));
+        self::same($backend->inspect($ip->key, $ip->policy)->remaining, 3);
+        $calls = $clock->calls;
+        self::throws(InvalidArgumentException::class, fn () => $limiter->consume($ip, $ip));
+        self::throws(InvalidArgumentException::class, fn () => $limiter->consume($user, $wrong));
+        self::throws(InvalidArgumentException::class, fn () => new RateLimitCharge($ip->key, $ip->policy, 6));
+        self::throws(InvalidArgumentException::class, fn () => new RateLimitCharge($ip->key, $ip->policy, 0));
+        self::same($clock->calls, $calls);
+        $unsupported = RateLimitCharge::from('big', 'x', new SlidingWindowLogPolicy(9, 9));
+        self::throws(UnsupportedPolicyException::class, fn () => $limiter->consume($ip, $unsupported));
+        self::same($clock->calls, $calls);
+        $clock->fail = true;
+        self::throws(BackendFailureException::class, fn () => $limiter->consume($ip, $user));
+        $clock->fail = false;
+        $clock->ms = 9;
+        self::throws(ClockRegressionException::class, fn () => $limiter->consume($ip, $user));
+        $clock->ms = 10;
+        self::same($backend->inspect($ip->key, $ip->policy)->remaining, 3);
+    }
+
+    private static function capacity(): void
+    {
+        $clock = new TestClock();
+        $backend = new InMemoryBackend($clock, 2, 4, 2, 3);
+        $limiter = new CompositeRateLimiter($backend);
+        $p = new SlidingWindowLogPolicy(4, 10);
+        $a = RateLimitCharge::from('log', 'a', $p);
+        $b = RateLimitCharge::from('log', 'b', $p);
+        $c = RateLimitCharge::from('fixed', 'c', new FixedWindowPolicy(2, 100));
+        $d = RateLimitCharge::from('fixed', 'd', new FixedWindowPolicy(2, 100));
+        self::same($limiter->consume($a, $b)->accepted, true);
+        // Same millisecond coalescing requires no additional entry.
+        self::same($limiter->consume($a, $b)->accepted, true);
+        $clock->ms = 1;
+        self::throws(BackendCapacityException::class, fn () => $limiter->consume($a, $b));
+        self::same($backend->inspect($a->key, $p)->remaining, 2);
+        self::same($backend->inspect($b->key, $p)->remaining, 2);
+        self::throws(BackendCapacityException::class, fn () => $limiter->consume($a, $c));
+        self::same($backend->inspect($a->key, $p)->remaining, 2);
+        // Denied batch does not require room for uncharged missing keys.
+        $heavy = new RateLimitCharge($a->key, $p, 3);
+        self::same(self::result($limiter->consume($c, $heavy)), [false, [[2, 2, 0], [4, 2, 9]], 9]);
+        $calls = $clock->calls;
+        self::throws(BackendCapacityException::class, fn () => $limiter->consume($a, $b, $c, $d));
+        self::same($clock->calls, $calls);
+        // Expired buckets can be reclaimed as a group, not just one per batch.
+        $clock->ms = 10;
+        self::same($limiter->consume($c, $d)->accepted, true);
+        self::same($backend->inspect($a->key, $p)->remaining, 4);
+        self::same($backend->inspect($b->key, $p)->remaining, 4);
+        self::same($backend->inspect($c->key, $c->policy)->remaining, 1);
+        self::same($backend->inspect($d->key, $d->policy)->remaining, 1);
+
+        // Entry pressure on one candidate must not debit another policy.
+        $clock = new TestClock();
+        $backend = new InMemoryBackend($clock, 4, 4, 1);
+        $limiter = new CompositeRateLimiter($backend);
+        self::throws(BackendCapacityException::class, fn () => $limiter->consume($a, $b, $c));
+        self::same($backend->inspect($a->key, $p)->remaining, 4);
+        self::same($backend->inspect($b->key, $p)->remaining, 4);
+        self::same($backend->inspect($c->key, $c->policy)->remaining, 2);
+
+        // Multiple active foreign logs each have one reclaimable expired entry.
+        $clock = new TestClock();
+        $backend = new InMemoryBackend($clock, 4, 4, 4);
+        $limiter = new CompositeRateLimiter($backend);
+        $foreignA = RateLimitCharge::from('log', 'foreign-a', $p);
+        $foreignB = RateLimitCharge::from('log', 'foreign-b', $p);
+        self::same($limiter->consume($foreignA, $foreignB)->accepted, true);
+        $clock->ms = 5;
+        self::same($limiter->consume($foreignA, $foreignB)->accepted, true);
+        $clock->ms = 10;
+        self::same($limiter->consume($a, $b)->accepted, true);
+        self::same($backend->inspect($foreignA->key, $p)->remaining, 3);
+        self::same($backend->inspect($foreignB->key, $p)->remaining, 3);
+        self::same($backend->inspect($a->key, $p)->remaining, 3);
+        self::same($backend->inspect($b->key, $p)->remaining, 3);
+    }
+
+    private static function reentrancy(): void
+    {
+        $clock = new class implements ClockInterface {
+            public ?CompositeRateLimiter $limiter = null;
+            public ?RateLimitCharge $charge = null;
+            public bool $overlap = false;
+
+            public function now(): DateTimeImmutable
+            {
+                if ($this->overlap && $this->charge !== null) {
+                    $this->limiter?->consume($this->charge);
+                }
+                return new DateTimeImmutable('1970-01-01T00:00:00.001Z');
+            }
+        };
+        $backend = new InMemoryBackend($clock, 2, 1);
+        $limiter = new CompositeRateLimiter($backend);
+        $charge = RateLimitCharge::from('fixed', 'x', new FixedWindowPolicy(1, 8));
+        $clock->limiter = $limiter;
+        $clock->charge = $charge;
+        $clock->overlap = true;
+        self::throws(BackendFailureException::class, fn () => $limiter->consume($charge));
+        $clock->overlap = false;
+        self::same($backend->inspect($charge->key, $charge->policy)->remaining, 1);
+        self::same($limiter->consume($charge)->accepted, true);
+    }
+
+    private static function model(): void
+    {
+        $clock = new TestClock();
+        $actual = new InMemoryBackend($clock, 12, 12, 120);
+        $mirror = new InMemoryBackend($clock, 12, 12, 120);
+        $limiter = new CompositeRateLimiter($actual);
+        $policies = [
+            new FixedWindowPolicy(7, 9), new SlidingWindowLogPolicy(8, 12),
+            new SlidingWindowCounterPolicy(6, 8), new TokenBucketPolicy(9, 2, 7),
+            new GcraPolicy(5, 3, 11),
+        ];
+        $rng = new Randomizer(new Mt19937(13574));
+        for ($i = 0; $i < 3000; ++$i) {
+            $clock->ms += $rng->getInt(0, 10);
+            $charges = [];
+            $accepted = true;
+            $retry = 0;
+            $expected = [];
+            foreach ($policies as $n => $policy) {
+                if ($rng->getInt(0, 2) === 0) {
+                    continue;
+                }
+                $charge = RateLimitCharge::from('model-' . $n, 'x', $policy, $rng->getInt(1, $policy->capacity));
+                if ($rng->getInt(0, 31) === 0) {
+                    $actual->reset($charge->key, $policy);
+                    $mirror->reset($charge->key, $policy);
+                }
+                $charges[] = $charge;
+                $before = $mirror->inspect($charge->key, $policy);
+                $expected[] = self::snapshot($before);
+                if ($before->remaining < $charge->cost) {
+                    $accepted = false;
+                    $denial = $mirror->consume($charge->key, $policy, $charge->cost);
+                    self::same($denial->accepted, false);
+                    $retry = max($retry, $denial->retryAfterMilliseconds);
+                }
+            }
+            if ($charges === []) {
+                continue;
+            }
+            if ($accepted) {
+                $expected = [];
+                foreach ($charges as $charge) {
+                    $decision = $mirror->consume($charge->key, $charge->policy, $charge->cost);
+                    self::same($decision->accepted, true);
+                    $expected[] = self::snapshot($decision->snapshot);
+                }
+            }
+            $calls = $clock->calls;
+            $result = $limiter->consume(...$charges);
+            self::same($clock->calls, $calls + 1);
+            self::same(self::result($result), [$accepted, $expected, $retry]);
+            foreach ($policies as $n => $policy) {
+                $key = BucketKey::from('model-' . $n, 'x');
+                self::same(self::snapshot($actual->inspect($key, $policy)), self::snapshot($mirror->inspect($key, $policy)));
+            }
+        }
+    }
+
+    private static function valuesAndDelegation(): void
+    {
+        $a = RateLimitCharge::from('a', 'x', new SlidingWindowCounterPolicy(4, 10), 2);
+        $b = RateLimitCharge::from('b', 'x', new GcraPolicy(5, 2, 10), 3);
+        $batch = new RateLimitBatch($a, other: $b);
+        self::same($batch->charges, [$a, $b]);
+        $restored = unserialize(serialize($batch));
+        self::same(array_map(static fn (RateLimitCharge $charge): array => [$charge->key->digest, $charge->policy->fingerprint, $charge->cost], $restored->charges),
+            [[$a->key->digest, $a->policy->fingerprint, 2], [$b->key->digest, $b->policy->fingerprint, 3]]);
+        $result = new CompositeRateLimitResult(true, [new RateLimitSnapshot(4, 2, 20), new RateLimitSnapshot(5, 2, 15)], 0);
+        self::same(self::result(unserialize(serialize($result))), self::result($result));
+        foreach ([[], [1], ['named' => new RateLimitSnapshot(4, 2, 20)], [new RateLimitSnapshot(4, 4, 0)]] as $bad) {
+            self::throws(InvalidArgumentException::class, fn () => new CompositeRateLimitResult(true, $bad, 0));
+        }
+        self::throws(InvalidArgumentException::class, fn () => new CompositeRateLimitResult(false, [new RateLimitSnapshot(4, 4, 0)], 1));
+        self::throws(InvalidArgumentException::class, fn () => new CompositeRateLimitResult(false, [new RateLimitSnapshot(4, 3, 20)], 21));
+        self::throws(InvalidArgumentException::class, fn () => new CompositeRateLimitResult(true, [new RateLimitSnapshot(4, 3, 20)], 1));
+        self::throws(InvalidArgumentException::class, fn () => new CompositeRateLimitResult(false, [new RateLimitSnapshot(4, 3, 20)], 0));
+        $backend = new class($result) implements AtomicMultiBucketBackendInterface {
+            public ?RateLimitBatch $batch = null;
+
+            public function __construct(private readonly CompositeRateLimitResult $result)
+            {
+            }
+
+            public function consumeMany(RateLimitBatch $batch): CompositeRateLimitResult
+            {
+                $this->batch = $batch;
+                return $this->result;
+            }
+        };
+        $limiter = new CompositeRateLimiter($backend);
+        self::same($limiter->consume($a, other: $b), $result);
+        self::same($backend->batch?->charges, [$a, $b]);
+        self::throws(InvalidArgumentException::class, fn () => $limiter->consume($a, $a));
+    }
+
+    public static function run(): int
+    {
+        self::$checks = 0;
+        self::atomicDecisions();
+        self::capacity();
+        self::reentrancy();
+        self::model();
+        self::valuesAndDelegation();
+        return self::$checks;
+    }
+}

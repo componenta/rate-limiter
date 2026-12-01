@@ -6,7 +6,7 @@
 
 Provide a framework-independent, non-blocking, weighted rate-limiting library for API calls, authentication attempts, background jobs and other resource consumption. A successful consume must debit quota exactly once at the backend's atomic operation boundary; a normal denial must not debit quota. The core supports fixed windows, exact sliding-window logs and continuously replenished token buckets, with a bounded in-process reference backend, read-only inspection and explicit per-key reset. The caller owns identity selection, the work performed after acceptance, and the reaction to infrastructure failures.
 
-Non-goals for v1: asynchronous or blocking waiting, future reservations, refunds, exact-once business execution, concurrency/semaphore limits, persistent cache integration, automatic fallback, compound all-or-nothing limits, calendar windows, approximate sliding-window counters and GCRA (the latter two were subsequently implemented). These are independent capabilities, not promised by the base API.
+Non-goals for v1: asynchronous or blocking waiting, future reservations, refunds, exact-once business execution, concurrency/semaphore limits, persistent cache integration, automatic fallback, compound all-or-nothing limits, calendar windows, approximate sliding-window counters and GCRA (the two algorithms and optional atomic batch capability were subsequently implemented). These are independent capabilities, not promised by the base API.
 
 ## Evidence and proposed constraints
 
@@ -177,3 +177,12 @@ Use Unix-aligned windows of W milliseconds. At time t, let d = t mod W, b = W - 
 ### GCRA
 
 Let B=C*P, R=refillTokens. Represent theoretical arrival time as nonnegative scaled virtual-time lead L at last accepted observation, not an absolute scaled Unix timestamp. At elapsed d, recover to zero if d >= ceil(L/R), otherwise L becomes L-d*R. Cost k adds k*P to L if k*P <= B-L. Remaining units are floor((B-L)/P). Full recovery is ceil(L/R); denial retry is ceil((k*P-(B-L))/R). Store lead at acceptance and expire when it reaches zero. The same parameter and time horizon bounds as the token bucket apply. The identity differs even though the decisions are equivalent.
+
+
+## Optional atomic batch capability (implemented)
+
+RateLimitCharge holds a validated bucket identity, immutable policy and positive cost. RateLimitBatch is an ordered, nonempty list of distinct bucket charges. CompositeRateLimiterInterface::consume accepts a first charge and additional variadic charges; CompositeRateLimiter forwards one validated batch to AtomicMultiBucketBackendInterface::consumeMany. The latter is a separate capability, not a required method of RateLimitBackendInterface.
+
+The backend performs a single linearizable operation with one authoritative time sample for all members. It validates policy support, all identities and batch size, then plans decisions without debit. On any quota denial the batch returns unchanged effective snapshots in input order and retry equal to the maximum individual denial delay. Without other operations, effective available quota is nondecreasing for each supported algorithm, so this is the earliest simultaneous admissible time. On unanimous acceptance, validate result and reserve aggregate key and entry capacity, then commit every charge exactly once. An infrastructure or capacity exception before commitment may physically prune expired entries but must not change live quota. An indeterminate operation concerns the entire batch, never an acknowledged partial success. Backend-specific guarantees remain scoped to the documented consistency domain; for example, Redis Cluster must reject unsupported cross-slot atomic operations.
+
+The in-memory implementation plans sliding log changes without copying or appending live logs. Accepted log appends and index updates occur only after all quota decisions and resource checks. It limits batch length independently (maxBatchSize=128 by default) and reclaims only the expired keys/entries needed to fit the batch. It is still single-process, non-reentrant and not crash-durable.
