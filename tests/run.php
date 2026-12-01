@@ -38,6 +38,7 @@ require __DIR__ . '/ExtendedPolicyScenarios.php';
 require __DIR__ . '/CompositeScenarios.php';
 require __DIR__ . '/LogicalBudgetScenarios.php';
 require __DIR__ . '/CompositeBudgetScenarios.php';
+require __DIR__ . '/BoundaryBudgetScenarios.php';
 
 $count = \Componenta\RateLimiter\Tests\Scenarios::run() + \Componenta\RateLimiter\Tests\WeightedLogScenarios::run()
     + \Componenta\RateLimiter\Tests\ExpiryScenarios::run()
@@ -59,7 +60,8 @@ $count = \Componenta\RateLimiter\Tests\Scenarios::run() + \Componenta\RateLimite
     + \Componenta\RateLimiter\Tests\ExtendedPolicyScenarios::run()
     + \Componenta\RateLimiter\Tests\CompositeScenarios::run()
     + \Componenta\RateLimiter\Tests\LogicalBudgetScenarios::run()
-    + \Componenta\RateLimiter\Tests\CompositeBudgetScenarios::run();
+    + \Componenta\RateLimiter\Tests\CompositeBudgetScenarios::run()
+    + \Componenta\RateLimiter\Tests\BoundaryBudgetScenarios::run();
 if ($firstDiagnostic !== null) {
     throw $firstDiagnostic;
 }

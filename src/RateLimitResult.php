@@ -6,6 +6,12 @@ namespace Componenta\RateLimiter;
 
 use InvalidArgumentException;
 
+/**
+ * Committed consumption decision or normal quota denial.
+ *
+ * Retry delay describes policy availability, not a reservation or a promise
+ * of backend capacity. Operational failures are reported through exceptions.
+ */
 final readonly class RateLimitResult
 {
     public function __construct(
