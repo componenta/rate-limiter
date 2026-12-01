@@ -32,7 +32,7 @@ if (!$result->accepted) {
 // Perform the accepted operation.
 ```
 
-Reuse the backend and limiter. The backend is **not shared across processes, PHP-FPM requests or workers**; use an externally shared atomic backend for distributed enforcement. A process restart discards memory state. The clock must return authoritative UTC-compatible instants and must not go backwards at millisecond resolution. No sleeps, reservations or automatic retries are performed.
+Reuse the backend and limiter. The in-memory backend cannot be cloned: a shallow copy would share its mutable state and expiry index. The backend is **not shared across processes, PHP-FPM requests or workers**; use an externally shared atomic backend for distributed enforcement. A process restart discards memory state. The clock must return authoritative UTC-compatible instants and must not go backwards at millisecond resolution. No sleeps, reservations or automatic retries are performed.
 
 ## Policies
 

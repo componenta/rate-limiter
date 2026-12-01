@@ -13,6 +13,7 @@ require __DIR__ . '/RetryBoundaryScenarios.php';
 require __DIR__ . '/PublicContractScenarios.php';
 require __DIR__ . '/ExtremeTimeScenarios.php';
 require __DIR__ . '/PolicyIdentityScenarios.php';
+require __DIR__ . '/BackendFailureScenarios.php';
 
 $count = \Componenta\RateLimiter\Tests\Scenarios::run() + \Componenta\RateLimiter\Tests\WeightedLogScenarios::run()
     + \Componenta\RateLimiter\Tests\ExpiryScenarios::run()
@@ -21,5 +22,6 @@ $count = \Componenta\RateLimiter\Tests\Scenarios::run() + \Componenta\RateLimite
     + \Componenta\RateLimiter\Tests\RetryBoundaryScenarios::run()
     + \Componenta\RateLimiter\Tests\PublicContractScenarios::run()
     + \Componenta\RateLimiter\Tests\ExtremeTimeScenarios::run()
-    + \Componenta\RateLimiter\Tests\PolicyIdentityScenarios::run();
+    + \Componenta\RateLimiter\Tests\PolicyIdentityScenarios::run()
+    + \Componenta\RateLimiter\Tests\BackendFailureScenarios::run();
 echo "OK: {$count} assertions\n";
