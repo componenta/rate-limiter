@@ -1,0 +1,142 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Componenta\RateLimiter\Tests;
+
+use Componenta\RateLimiter\Backend\InMemoryBackend;
+use Componenta\RateLimiter\Exception\{BackendFailureException, ClockRegressionException};
+use Componenta\RateLimiter\Policy\{FixedWindowPolicy, SlidingWindowLogPolicy, TokenBucketPolicy};
+use Componenta\RateLimiter\RateLimiter;
+use DateTimeImmutable;
+use Fiber;
+use PHPUnit\Framework\Assert;
+use Psr\Clock\ClockInterface;
+use RuntimeException;
+use Throwable;
+
+final class ClockScenarios
+{
+    private static int $checks = 0;
+
+    private static function same(mixed $actual, mixed $expected): void
+    {
+        ++self::$checks;
+        if (class_exists(Assert::class)) {
+            Assert::assertSame($expected, $actual);
+        } elseif ($actual !== $expected) {
+            throw new RuntimeException(sprintf('Expected %s, got %s', var_export($expected, true), var_export($actual, true)));
+        }
+    }
+
+    /** @param class-string<Throwable> $type */
+    private static function throws(string $type, callable $call): void
+    {
+        try {
+            $call();
+        } catch (Throwable $e) {
+            self::same($e::class, $type);
+            return;
+        }
+        throw new RuntimeException('Expected ' . $type);
+    }
+
+    public static function run(): int
+    {
+        self::$checks = 0;
+        self::instants();
+        self::overlap();
+        return self::$checks;
+    }
+
+    private static function instants(): void
+    {
+        foreach ([new FixedWindowPolicy(1, 200), new SlidingWindowLogPolicy(1, 200), new TokenBucketPolicy(1, 1, 200)] as $policy) {
+            $clock = new class implements ClockInterface {
+                public DateTimeImmutable $date;
+                public int $calls = 0;
+                public function now(): DateTimeImmutable
+                {
+                    ++$this->calls;
+                    return $this->date;
+                }
+            };
+            $limiter = new RateLimiter('clock', $policy, new InMemoryBackend($clock, 1, 1));
+            // A valid instant may be carried by a subclass with a custom formatter.
+            $clock->date = new class ('1970-01-01T00:00:00.250999Z') extends DateTimeImmutable {
+                public function format(string $format): string
+                {
+                    return $format === 'v' ? 'localized' : parent::format($format);
+                }
+            };
+            self::same($limiter->consume('x')->accepted, true);
+            self::same($clock->calls, 1);
+            // Same truncated millisecond, different timezone and microseconds.
+            $clock->date = new DateTimeImmutable('1970-01-01T01:00:00.250001+01:00');
+            $snapshot = $limiter->inspect('x');
+            self::same([$snapshot->remaining, $snapshot->resetAfterMilliseconds], [0, 200]);
+            $clock->date = new DateTimeImmutable('1970-01-01T00:00:00.449999Z');
+            $denied = $limiter->consume('x');
+            self::same([$denied->accepted, $denied->retryAfterMilliseconds], [false, 1]);
+            // A custom timestamp accessor must not bypass the underlying date value.
+            $clock->date = new class ('1970-01-01T00:00:00.449Z') extends DateTimeImmutable {
+                public function getTimestamp(): int
+                {
+                    return 1000;
+                }
+            };
+            self::same($limiter->consume('x')->accepted, false);
+            $clock->date = new DateTimeImmutable('1970-01-01T00:00:00.448999Z');
+            self::throws(ClockRegressionException::class, fn () => $limiter->consume('x'));
+            // An uninitialized subclass is not a valid instant and cannot change quota.
+            $clock->date = new class extends DateTimeImmutable {
+                public function __construct() {}
+            };
+            self::throws(BackendFailureException::class, fn () => $limiter->reset('x'));
+            $clock->date = new DateTimeImmutable('1970-01-01T00:00:00.449Z');
+            self::same($limiter->inspect('x')->remaining, 0);
+            $clock->date = new DateTimeImmutable('1970-01-01T00:00:00.450Z');
+            self::same($limiter->consume('x')->accepted, true);
+            self::same($clock->calls, 8);
+        }
+    }
+
+    private static function overlap(): void
+    {
+        $clock = new class implements ClockInterface {
+            public bool $suspend = true;
+            public int $calls = 0;
+            public function now(): DateTimeImmutable
+            {
+                ++$this->calls;
+                if ($this->suspend) {
+                    Fiber::suspend();
+                }
+                return new DateTimeImmutable('1970-01-01T00:00:00Z');
+            }
+        };
+        $backend = new InMemoryBackend($clock, 2, 1);
+        $limiter = new RateLimiter('fiber', new FixedWindowPolicy(1, 100), $backend);
+        $fiber = new Fiber(fn () => $limiter->consume('x'));
+        $fiber->start();
+        self::same($fiber->isSuspended(), true);
+        self::throws(BackendFailureException::class, fn () => $limiter->consume('y'));
+        self::throws(BackendFailureException::class, fn () => $limiter->inspect('x'));
+        self::throws(BackendFailureException::class, fn () => $limiter->reset('x'));
+        self::same($clock->calls, 1);
+        $fiber->resume();
+        self::same($fiber->getReturn()->accepted, true);
+        $clock->suspend = false;
+        self::same($limiter->consume('x')->accepted, false);
+        // Abort a second suspended clock observation. No debit or busy leak.
+        $clock->suspend = true;
+        $fiber = new Fiber(fn () => $limiter->consume('y'));
+        $fiber->start();
+        self::throws(BackendFailureException::class, fn () => $fiber->throw(new RuntimeException('cancelled')));
+        self::same($fiber->isTerminated(), true);
+        $clock->suspend = false;
+        self::same($limiter->inspect('y')->remaining, 1);
+        self::same($limiter->consume('y')->accepted, true);
+        self::same($limiter->inspect('x')->remaining, 0);
+    }
+}

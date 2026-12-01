@@ -11,6 +11,7 @@ use Componenta\RateLimiter\Policy\{FixedWindowPolicy, SlidingWindowLogPolicy, To
 use Componenta\RateLimiter\RateLimitBackendInterface;
 use Componenta\RateLimiter\RateLimitResult;
 use Componenta\RateLimiter\RateLimitSnapshot;
+use DateTimeImmutable;
 use Psr\Clock\ClockInterface;
 use Throwable;
 
@@ -98,6 +99,10 @@ final class InMemoryBackend implements RateLimitBackendInterface
     {
         try {
             $date = $this->clock->now();
+            // Read the native instant, not overridden formatting/accessor methods.
+            if ($date::class !== DateTimeImmutable::class) {
+                $date = DateTimeImmutable::createFromInterface($date);
+            }
             $seconds = $date->getTimestamp();
             $milliseconds = (int) $date->format('v');
         } catch (Throwable $e) {

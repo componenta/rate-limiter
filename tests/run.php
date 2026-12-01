@@ -8,8 +8,12 @@ require __DIR__ . '/Scenarios.php';
 require __DIR__ . '/WeightedLogScenarios.php';
 require __DIR__ . '/ExpiryScenarios.php';
 require __DIR__ . '/ExpiryIndexScenarios.php';
+require __DIR__ . '/ClockScenarios.php';
+require __DIR__ . '/RetryBoundaryScenarios.php';
 
 $count = \Componenta\RateLimiter\Tests\Scenarios::run() + \Componenta\RateLimiter\Tests\WeightedLogScenarios::run()
     + \Componenta\RateLimiter\Tests\ExpiryScenarios::run()
-    + \Componenta\RateLimiter\Tests\ExpiryIndexScenarios::run();
+    + \Componenta\RateLimiter\Tests\ExpiryIndexScenarios::run()
+    + \Componenta\RateLimiter\Tests\ClockScenarios::run()
+    + \Componenta\RateLimiter\Tests\RetryBoundaryScenarios::run();
 echo "OK: {$count} assertions\n";
