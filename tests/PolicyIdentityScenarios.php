@@ -5,7 +5,8 @@ declare(strict_types=1);
 namespace Componenta\RateLimiter\Tests;
 
 use Componenta\RateLimiter\Backend\InMemoryBackend;
-use Componenta\RateLimiter\Exception\PolicyMismatchException;
+use Componenta\RateLimiter\BucketKey;
+use Componenta\RateLimiter\Exception\{BackendCapacityException, PolicyMismatchException};
 use Componenta\RateLimiter\Policy\{FixedWindowPolicy, SlidingWindowLogPolicy, TokenBucketPolicy};
 use Componenta\RateLimiter\RateLimiter;
 use PHPUnit\Framework\Assert;
@@ -87,6 +88,77 @@ final class PolicyIdentityScenarios
                 self::same($original->consume('x')->accepted, true);
             }
         }
+        self::replacementUnderPressure();
         return self::$checks;
+    }
+
+    private static function capacityFailure(callable $operation): void
+    {
+        $caught = false;
+        try {
+            $operation();
+        } catch (BackendCapacityException) {
+            $caught = true;
+        }
+        self::same($caught, true);
+    }
+
+    private static function replacementUnderPressure(): void
+    {
+        // Cross every old/new algorithm pair, with different fingerprints
+        // even for same-algorithm replacement, after expiry or explicit reset.
+        foreach ([
+            [new FixedWindowPolicy(3, 10), 10],
+            [new SlidingWindowLogPolicy(3, 10), 11],
+            [new TokenBucketPolicy(3, 1, 10), 20],
+        ] as [$old, $expiry]) {
+            foreach ([new FixedWindowPolicy(4, 100), new SlidingWindowLogPolicy(4, 100),
+                new TokenBucketPolicy(4, 1, 100)] as $new) {
+                foreach ([false, true] as $reset) {
+                    $clock = new TestClock();
+                    $backend = new InMemoryBackend($clock, 2, 4, 3);
+                    $target = BucketKey::from('replacement', 'target');
+                    $other = BucketKey::from('replacement', 'other');
+                    $third = BucketKey::from('replacement', 'third');
+                    $neighbor = new SlidingWindowLogPolicy(4, 100);
+                    self::same($backend->consume($target, $old, 1)->accepted, true);
+                    self::same($backend->consume($other, $neighbor, 1)->accepted, true);
+                    $clock->ms = 1;
+                    self::same($backend->consume($target, $old, 1)->accepted, true);
+                    $clock->ms = $reset ? 2 : $expiry - 1;
+                    self::mismatch(fn () => $backend->consume($target, $new, 1));
+                    self::mismatch(fn () => $backend->inspect($target, $new));
+                    self::mismatch(fn () => $backend->reset($target, $new));
+                    self::same($backend->inspect($target, $old)->remaining < $old->capacity, true);
+                    if ($reset) {
+                        $backend->reset($target, $old);
+                    } else {
+                        $clock->ms = $expiry;
+                    }
+                    self::same($backend->consume($target, $new, 1)->snapshot->remaining, 3);
+                    self::same($backend->consume($other, $neighbor, 1)->snapshot->remaining, 2);
+                    if (!$new instanceof SlidingWindowLogPolicy) {
+                        ++$clock->ms;
+                        self::same($backend->consume($other, $neighbor, 1)->snapshot->remaining, 1);
+                    }
+                    ++$clock->ms;
+                    $expected = $new instanceof SlidingWindowLogPolicy ? 2 : 1;
+                    // Both budgets are exhausted. The old policy must not leave
+                    // a stale expiry entry that could select the new active bucket.
+                    self::capacityFailure(fn () => $backend->consume($other, $neighbor, 1));
+                    self::same($backend->inspect($other, $neighbor)->remaining, $expected);
+                    self::same($backend->inspect($target, $new)->remaining, 3);
+                    self::capacityFailure(fn () => $backend->consume($third, new FixedWindowPolicy(1, 100), 1));
+                    $clock->ms = 100;
+                    self::same($backend->consume($other, $neighbor, 1)->snapshot->remaining, $expected);
+                    self::same($backend->inspect($target, $new)->remaining, 3);
+                    self::same($backend->pruneExpired(2), 0);
+                    $backend->reset($target, $new);
+                    self::same($backend->inspect($target, $old)->remaining, 3);
+                    self::same($backend->consume($third, new FixedWindowPolicy(1, 100), 1)->accepted, true);
+                    self::same($backend->inspect($other, $neighbor)->remaining, $expected);
+                }
+            }
+        }
     }
 }
