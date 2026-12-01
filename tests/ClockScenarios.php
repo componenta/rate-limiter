@@ -45,6 +45,7 @@ final class ClockScenarios
     {
         self::$checks = 0;
         self::instants();
+        self::negativeInstants();
         self::overlap();
         return self::$checks;
     }
@@ -98,6 +99,39 @@ final class ClockScenarios
             $clock->date = new DateTimeImmutable('1970-01-01T00:00:00.450Z');
             self::same($limiter->consume('x')->accepted, true);
             self::same($clock->calls, 8);
+        }
+    }
+
+    private static function negativeInstants(): void
+    {
+        $clock = new TestClock();
+        // Confirm that the fixture produces actual negative fractional instants
+        // rather than throwing during date construction.
+        foreach ([-1001 => [-2, '999'], -1000 => [-1, '000'],
+            -999 => [-1, '001'], -1 => [-1, '999'], 0 => [0, '000'], 1 => [0, '001']] as $ms => $expected) {
+            $clock->ms = $ms;
+            $date = $clock->now();
+            self::same([$date->getTimestamp(), $date->format('v')], $expected);
+        }
+        foreach ([new FixedWindowPolicy(1, 2), new SlidingWindowLogPolicy(1, 2), new TokenBucketPolicy(1, 1, 2)] as $policy) {
+            $clock->ms = 0;
+            $backend = new InMemoryBackend($clock, 1, 1);
+            $limiter = new RateLimiter('negative', $policy, $backend);
+            self::same($limiter->consume('x')->accepted, true);
+            foreach ([-1, -999, -1000, -1001] as $ms) {
+                $clock->ms = $ms;
+                foreach ([fn () => $limiter->consume('x'), fn () => $limiter->inspect('x'),
+                    fn () => $limiter->reset('x'), fn () => $backend->pruneExpired(1)] as $operation) {
+                    self::throws(BackendFailureException::class, $operation);
+                }
+            }
+            $clock->ms = 0;
+            $snapshot = $limiter->inspect('x');
+            self::same([$snapshot->remaining, $snapshot->resetAfterMilliseconds], [0, 2]);
+            $clock->ms = 1;
+            self::same($limiter->consume('x')->retryAfterMilliseconds, 1);
+            $clock->ms = 2;
+            self::same($limiter->consume('x')->accepted, true);
         }
     }
 

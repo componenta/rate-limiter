@@ -20,7 +20,13 @@ final class TestClock implements ClockInterface
         if ($this->fail) {
             throw new RuntimeException('clock failure');
         }
-        $date = DateTimeImmutable::createFromFormat('U.u', sprintf('%d.%06d', intdiv($this->ms, 1000), ($this->ms % 1000) * 1000));
+        $seconds = intdiv($this->ms, 1000);
+        $milliseconds = $this->ms % 1000;
+        if ($milliseconds < 0) {
+            --$seconds;
+            $milliseconds += 1000;
+        }
+        $date = DateTimeImmutable::createFromFormat('U.u', sprintf('%d.%06d', $seconds, $milliseconds * 1000));
         if ($date === false) {
             throw new RuntimeException('test clock conversion failed');
         }
