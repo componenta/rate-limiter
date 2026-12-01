@@ -123,6 +123,7 @@ final class ClockScenarios
         self::throws(BackendFailureException::class, fn () => $limiter->consume('y'));
         self::throws(BackendFailureException::class, fn () => $limiter->inspect('x'));
         self::throws(BackendFailureException::class, fn () => $limiter->reset('x'));
+        self::throws(BackendFailureException::class, fn () => $backend->pruneExpired(1));
         self::same($clock->calls, 1);
         $fiber->resume();
         self::same($fiber->getReturn()->accepted, true);
@@ -136,6 +137,27 @@ final class ClockScenarios
         self::same($fiber->isTerminated(), true);
         $clock->suspend = false;
         self::same($limiter->inspect('y')->remaining, 1);
+        self::same($limiter->consume('y')->accepted, true);
+        self::same($limiter->inspect('x')->remaining, 0);
+        // Abandoning a suspended clock call must release the guard without debit.
+        $limiter->reset('y');
+        $clock->suspend = true;
+        $fiber = new Fiber(fn () => $limiter->consume('y'));
+        $fiber->start();
+        self::same($fiber->isSuspended(), true);
+        unset($fiber);
+        gc_collect_cycles();
+        $clock->suspend = false;
+        self::same($limiter->inspect('y')->remaining, 1);
+        // Cleanup itself also owns the operation guard.
+        $clock->suspend = true;
+        $fiber = new Fiber(fn () => $backend->pruneExpired(1));
+        $fiber->start();
+        self::throws(BackendFailureException::class, fn () => $limiter->consume('y'));
+        self::throws(BackendFailureException::class, fn () => $backend->pruneExpired(1));
+        unset($fiber);
+        gc_collect_cycles();
+        $clock->suspend = false;
         self::same($limiter->consume('y')->accepted, true);
         self::same($limiter->inspect('x')->remaining, 0);
     }

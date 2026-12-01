@@ -1,0 +1,111 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Componenta\RateLimiter\Tests;
+
+use Componenta\RateLimiter\Backend\InMemoryBackend;
+use Componenta\RateLimiter\BucketKey;
+use Componenta\RateLimiter\Exception\PolicyMismatchException;
+use Componenta\RateLimiter\Policy\{FixedWindowPolicy, SlidingWindowLogPolicy, TokenBucketPolicy};
+use Componenta\RateLimiter\{RateLimitBackendInterface, RateLimitResult, RateLimitSnapshot};
+use InvalidArgumentException;
+use PHPUnit\Framework\Assert;
+use RuntimeException;
+use Throwable;
+
+/** Deterministic contract suite: no access to backend implementation internals. */
+final class BackendConformance
+{
+    private static int $checks = 0;
+
+    private static function same(mixed $actual, mixed $expected): void
+    {
+        ++self::$checks;
+        if (class_exists(Assert::class)) {
+            Assert::assertSame($expected, $actual);
+        } elseif ($actual !== $expected) {
+            throw new RuntimeException(sprintf('Expected %s, got %s', var_export($expected, true), var_export($actual, true)));
+        }
+    }
+
+    /** @param class-string<Throwable> $type */
+    private static function throws(string $type, callable $call): void
+    {
+        try {
+            $call();
+        } catch (Throwable $e) {
+            self::same($e::class, $type);
+            return;
+        }
+        throw new RuntimeException('Expected ' . $type);
+    }
+
+    /** @return array{int, int, int} */
+    private static function snapshot(RateLimitSnapshot $snapshot): array
+    {
+        return [$snapshot->limit, $snapshot->remaining, $snapshot->resetAfterMilliseconds];
+    }
+
+    /** @return array{bool, int, int, int, int} */
+    private static function result(RateLimitResult $result): array
+    {
+        return [$result->accepted, ...self::snapshot($result->snapshot), $result->retryAfterMilliseconds];
+    }
+
+    /**
+     * Each fixture supplies a fresh isolated backend supporting the tested policies
+     * and a function that advances its authoritative clock by integer milliseconds.
+     * @param callable(): array{RateLimitBackendInterface, callable(int): void} $fixture
+     */
+    public static function run(callable $fixture): int
+    {
+        self::$checks = 0;
+        foreach ([
+            [new FixedWindowPolicy(4, 8), new FixedWindowPolicy(5, 8), 8, 8, 2, 8],
+            [new SlidingWindowLogPolicy(4, 8), new SlidingWindowLogPolicy(5, 8), 8, 8, 2, 8],
+            [new TokenBucketPolicy(4, 2, 4), new TokenBucketPolicy(5, 2, 4), 6, 2, 0, 8],
+        ] as [$policy, $changed, $initialReset, $retry, $afterRetry, $afterReset]) {
+            [$backend, $advance] = $fixture();
+            $key = BucketKey::from('conformance', 'x');
+            $other = BucketKey::from('conformance', 'y');
+            self::same(self::snapshot($backend->inspect($key, $policy)), [4, 4, 0]);
+            foreach ([0, -1, 5, PHP_INT_MAX] as $cost) {
+                self::throws(InvalidArgumentException::class, fn () => $backend->consume($key, $policy, $cost));
+            }
+            $first = $backend->consume($key, $policy, 3);
+            self::same(self::result($first), [true, 4, 1, $initialReset, 0]);
+            self::same(self::result($backend->consume($key, $policy, 2)), [false, 4, 1, $initialReset, $retry]);
+            self::same(self::snapshot($backend->inspect($key, $policy)), [4, 1, $initialReset]);
+            self::throws(PolicyMismatchException::class, fn () => $backend->consume($key, $changed, 1));
+            self::throws(PolicyMismatchException::class, fn () => $backend->inspect($key, $changed));
+            self::throws(PolicyMismatchException::class, fn () => $backend->reset($key, $changed));
+            self::same(self::snapshot($backend->inspect($key, $policy)), [4, 1, $initialReset]);
+            $advance($retry - 1);
+            $early = $backend->consume($key, $policy, 2);
+            self::same([$early->accepted, $early->retryAfterMilliseconds], [false, 1]);
+            $advance(1);
+            self::same(self::result($backend->consume($key, $policy, 2)), [true, 4, $afterRetry, $afterReset, 0]);
+            self::same(self::result($first), [true, 4, 1, $initialReset, 0]);
+            self::same($backend->consume($other, $policy, 4)->accepted, true);
+            $backend->reset($key, $policy);
+            $backend->reset($key, $policy);
+            self::same(self::snapshot($backend->inspect($key, $policy)), [4, 4, 0]);
+            self::same($backend->inspect($other, $policy)->remaining, 0);
+            self::same($backend->inspect($key, $changed)->limit, 5);
+            $backend->reset($other, $policy);
+            self::same(self::snapshot($backend->inspect($other, $policy)), [4, 4, 0]);
+        }
+        return self::$checks;
+    }
+
+    public static function memory(): int
+    {
+        return self::run(static function (): array {
+            $clock = new TestClock();
+            return [new InMemoryBackend($clock, 8, 16, 32), static function (int $milliseconds) use ($clock): void {
+                $clock->ms += $milliseconds;
+            }];
+        });
+    }
+}

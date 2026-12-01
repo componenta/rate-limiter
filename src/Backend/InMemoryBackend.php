@@ -79,7 +79,14 @@ final class InMemoryBackend implements RateLimitBackendInterface
         }
     }
 
-    /** Reclaim at most $maxBuckets fully expired buckets; never change active quota. */
+    /**
+     * Reclaim at most $maxBuckets fully expired buckets in earliest-deadline order.
+     * Returns the number removed; uses one clock sample and never changes active quota.
+     *
+     * @throws \InvalidArgumentException for an invalid cleanup bound.
+     * @throws BackendFailureException for a failed clock observation or overlapping operation.
+     * @throws ClockRegressionException for a backward clock observation.
+     */
     public function pruneExpired(int $maxBuckets): int
     {
         Limits::positive($maxBuckets, 'maxBuckets');

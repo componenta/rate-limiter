@@ -118,6 +118,19 @@ final class ResourceBudgetScenarios
         self::same($backend->pruneExpired(2), 0);
         self::same($fixed->consume('y')->accepted, true);
         self::throws(BackendCapacityException::class, fn () => $fixed->consume('z'));
+
+        // Conversely, an earlier log expiry releases both budgets at once.
+        $clock = new TestClock();
+        $backend = new InMemoryBackend($clock, 2, 3, 1);
+        $fixed = new RateLimiter('fixed', new FixedWindowPolicy(1, 4), $backend);
+        $limiter = new RateLimiter('log', new SlidingWindowLogPolicy(3, 3), $backend);
+        $fixed->consume('x');
+        $limiter->consume('a');
+        $clock->ms = 4;
+        self::same($limiter->consume('b')->accepted, true);
+        self::same($backend->pruneExpired(2), 1);
+        self::same($backend->pruneExpired(2), 0);
+        self::same($limiter->inspect('b')->remaining, 2);
     }
 
     public static function cleanup(): void
