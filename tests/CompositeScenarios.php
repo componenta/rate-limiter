@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Componenta\RateLimiter\Tests;
 
 use Componenta\RateLimiter\Backend\InMemoryBackend;
-use Componenta\RateLimiter\Exception\{BackendCapacityException, BackendFailureException, ClockRegressionException, PolicyMismatchException, UnsupportedPolicyException};
+use Componenta\RateLimiter\Exception\{BackendCapacityException, BackendFailureException, ClockRegressionException, IndeterminateOperationException, PolicyMismatchException, RateLimiterExceptionInterface, UnsupportedPolicyException};
 use Componenta\RateLimiter\Policy\{FixedWindowPolicy, GcraPolicy, SlidingWindowCounterPolicy, SlidingWindowLogPolicy, TokenBucketPolicy};
 use Componenta\RateLimiter\{AtomicMultiBucketBackendInterface, BucketKey, CompositeRateLimiter, CompositeRateLimitResult, RateLimitBatch, RateLimitCharge, RateLimitSnapshot};
 use DateTimeImmutable;
@@ -32,13 +32,13 @@ final class CompositeScenarios
     }
 
     /** @param class-string<Throwable> $type */
-    private static function throws(string $type, callable $call): void
+    private static function throws(string $type, callable $call): Throwable
     {
         try {
             $call();
         } catch (Throwable $e) {
             self::same($e::class, $type);
-            return;
+            return $e;
         }
         throw new RuntimeException('Expected ' . $type);
     }
@@ -93,6 +93,8 @@ final class CompositeScenarios
         self::same($clock->calls, $calls);
         $unsupported = RateLimitCharge::from('big', 'x', new SlidingWindowLogPolicy(9, 9));
         self::throws(UnsupportedPolicyException::class, fn () => $limiter->consume($ip, $unsupported));
+        self::throws(UnsupportedPolicyException::class, fn () => $limiter->consume($user, $unsupported));
+        self::throws(UnsupportedPolicyException::class, fn () => $limiter->consume($unsupported, $user));
         self::same($clock->calls, $calls);
         $clock->fail = true;
         self::throws(BackendFailureException::class, fn () => $limiter->consume($ip, $user));
@@ -332,6 +334,8 @@ final class CompositeScenarios
         self::throws(InvalidArgumentException::class, fn () => new CompositeRateLimitResult(false, [new RateLimitSnapshot(4, 3, 20)], 0));
         $backend = new class($result) implements AtomicMultiBucketBackendInterface {
             public ?RateLimitBatch $batch = null;
+            public ?RateLimiterExceptionInterface $failure = null;
+            public int $calls = 0;
 
             public function __construct(private readonly CompositeRateLimitResult $result)
             {
@@ -339,14 +343,33 @@ final class CompositeScenarios
 
             public function consumeMany(RateLimitBatch $batch): CompositeRateLimitResult
             {
+                ++$this->calls;
                 $this->batch = $batch;
+                if ($this->failure !== null) {
+                    throw $this->failure;
+                }
                 return $this->result;
             }
         };
         $limiter = new CompositeRateLimiter($backend);
         self::same($limiter->consume($a, other: $b), $result);
         self::same($backend->batch?->charges, [$a, $b]);
+        $calls = $backend->calls;
         self::throws(InvalidArgumentException::class, fn () => $limiter->consume($a, $a));
+        self::same($backend->calls, $calls);
+        foreach ([
+            new BackendFailureException('known no-commit'),
+            new BackendCapacityException('capacity'),
+            new PolicyMismatchException('policy changed'),
+            new UnsupportedPolicyException('unsupported atomic domain'),
+            new IndeterminateOperationException('commit unknown'),
+        ] as $failure) {
+            $backend->failure = $failure;
+            $calls = $backend->calls;
+            self::same(self::throws($failure::class, fn () => $limiter->consume($a, $b)), $failure);
+            self::same($backend->calls, $calls + 1);
+            self::same($backend->batch?->charges, [$a, $b]);
+        }
     }
 
     /** Exercise reconstruction from malformed object layouts, not only constructor calls. */

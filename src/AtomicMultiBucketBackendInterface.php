@@ -14,6 +14,10 @@ interface AtomicMultiBucketBackendInterface
      * Retry delay is the maximum of individual denial delays, not a reservation.
      * Apply the same policy identity, expiry and failure semantics as the
      * single-bucket contract. Physical pruning of expired state is permitted.
+     * Validate every charge, even if an earlier charge would be denied.
+     * A policy mismatch or unsupported policy/domain is an exception, not
+     * an ordinary quota denial. Resource admission for an otherwise accepted
+     * batch is a separate check; retry delays describe logical quota only.
      * Unsupported atomic domains/configurations must be rejected before debit.
      *
      * @throws Exception\RateLimiterExceptionInterface for runtime/backend failures.

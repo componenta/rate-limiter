@@ -190,10 +190,51 @@ final class ExtendedPolicyScenarios
         self::same(self::result($huge->consume('x', $max)), [true, $max, 0, 2, 0]);
     }
 
+    /** Golden values computed independently using Python fractions.Fraction:
+     * counter oracle sums rational weights of individual accepted events;
+     * GCRA oracle stores absolute rational theoretical arrival time.
+     * Both use a binary search or exact rational ceiling for retry delays.
+     */
+    private static function largeRationalVectors(): void
+    {
+        foreach ([
+            [new SlidingWindowCounterPolicy(1234567, 3647918361), [
+                [4503577739674522, 900001, [true, 1234567, 334566, 7295836721, 0]],
+                [4503581387592881, 334566, [true, 1234567, 0, 3647918362, 0]],
+                [4503581387592882, 1, [false, 1234567, 0, 3647918361, 2955]],
+                [4503581387595836, 1, [false, 1234567, 0, 3647915407, 1]],
+                [4503581387595837, 1, [true, 1234567, 0, 7295833767, 0]],
+                [4503582603565669, 300000, [true, 1234567, 111521, 6079863935, 0]],
+                [4503582603565669, 1000000, [false, 1234567, 111521, 6079863935, 3227602556]],
+                [4503585831168224, 1000000, [false, 1234567, 999999, 2852261380, 1]],
+                [4503585831168225, 1000000, [true, 1234567, 0, 6500179740, 0]],
+            ]],
+            [new GcraPolicy(4000003, 7000001, 1125899062), [
+                [4503596410514075, 4000003, [true, 4000003, 0, 643371284, 0]],
+                [4503596410514075, 1, [false, 4000003, 0, 643371284, 161]],
+                [4503596410514235, 1, [false, 4000003, 0, 643371124, 1]],
+                [4503596410514236, 1, [true, 4000003, 0, 643371284, 0]],
+                [4503596624971169, 1000000, [true, 4000003, 333333, 589757051, 0]],
+                [4503596624971169, 4000003, [false, 4000003, 333333, 589757051, 589757051]],
+                [4503597214728219, 4000003, [false, 4000003, 4000002, 1, 1]],
+                [4503597214728220, 4000003, [true, 4000003, 0, 643371284, 0]],
+            ]],
+        ] as [$policy, $vectors]) {
+            $clock = new TestClock();
+            $limiter = new RateLimiter('rational-vectors', $policy, new InMemoryBackend($clock, 1, 1));
+            foreach ($vectors as [$time, $cost, $expected]) {
+                $clock->ms = $time;
+                self::same(self::result($limiter->consume('x', $cost)), $expected);
+                self::same(self::snapshot($limiter->inspect('x')), array_slice($expected, 1, 3));
+            }
+        }
+    }
+
     public static function run(): int
     {
         self::$checks = 0;
         self::boundaries();
+        self::largeRationalVectors();
         self::counterModel();
         self::gcraModel();
         return self::$checks;

@@ -143,10 +143,19 @@ final class BackendConformance
         // reject the entire batch even if no quota debit would otherwise fit.
         $missing = RateLimitCharge::from('atomic-conformance', 'missing', new FixedWindowPolicy(2, 10));
         $changed = new RateLimitCharge($charges[0]->key, new FixedWindowPolicy(5, 9));
-        foreach ([new RateLimitBatch($missing, $changed), new RateLimitBatch($changed, $missing)] as $invalid) {
+        foreach ([
+            new RateLimitBatch($missing, $changed),
+            new RateLimitBatch($changed, $missing),
+            // The rolling log is already denying; an invalid policy must
+            // still be reported instead of hidden behind that quota denial.
+            new RateLimitBatch($charges[1], $missing, $changed),
+            new RateLimitBatch($changed, $missing, $charges[1]),
+        ] as $invalid) {
             self::throws(PolicyMismatchException::class, fn () => $backend->consumeMany($invalid));
             self::same(self::snapshot($backend->inspect($missing->key, $missing->policy)), [2, 2, 0]);
-            self::same(self::snapshot($backend->inspect($charges[0]->key, $charges[0]->policy)), $expected[0]);
+            foreach ($charges as $index => $charge) {
+                self::same(self::snapshot($backend->inspect($charge->key, $charge->policy)), $expected[$index]);
+            }
         }
 
         // Retry exactly one tick too early: the already recovered buckets

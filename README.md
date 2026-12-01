@@ -32,7 +32,7 @@ if (!$result->accepted) {
 // Perform the accepted operation.
 ```
 
-Reuse the backend and limiter. The in-memory backend cannot be cloned: a shallow copy would share its mutable state and expiry index. Native PHP serialization and deserialization of the live memory backend are unsupported and throw `LogicException` (including when reached through a containing object). Reconstruct the backend explicitly; serialized objects are not a quota persistence mechanism. The backend is **not shared across processes, PHP-FPM requests or workers**; use an externally shared atomic backend for distributed enforcement. A process restart discards memory state. The clock must return authoritative UTC-compatible instants and must not go backwards at millisecond resolution. No sleeps, reservations or automatic retries are performed.
+Reuse the backend and limiter. The in-memory backend cannot be cloned: a shallow copy would share its mutable state and expiry index. Native PHP serialization and deserialization of the live memory backend are unsupported and throw `LogicException` (including when reached through a containing object). Reconstruct the backend explicitly; serialized objects are not a quota persistence mechanism. The backend is **not shared across processes, PHP-FPM requests or workers**; use an externally shared atomic backend for distributed enforcement. A process restart discards memory state. Do not interrupt a backend operation with asynchronous PHP signal handlers that throw or invoke the backend, or reuse its state after an uncontrolled interruption such as out-of-memory termination. The in-memory backend is not an interruption-safe or durable transaction engine. The clock must return authoritative UTC-compatible instants and must not go backwards at millisecond resolution. No sleeps, reservations or automatic retries are performed.
 
 ## Atomic composite limits
 
@@ -56,7 +56,7 @@ if (!$result->accepted) {
 }
 ```
 
-All charges have distinct bucket keys; a duplicate digest is invalid even with a different policy. A charge may use a different policy and positive cost. The result contains snapshots in input order: after all debits on success, or unchanged effective quotas on denial. Its retry delay is the maximum of individual denial delays. A shared backend must implement the optional AtomicMultiBucketBackendInterface; no sequential fallback is provided. It must sample time once, preserve all per-key invariants and commit all charges atomically or none. It may reject unsupported atomic domains. The memory backend checks its configurable maxBatchSize (default 128), all policy identities and total required key/log-entry capacity before committing any debit. Expired state can be physically reclaimed during a denied or failed batch. It does not share state across workers.
+All charges have distinct bucket keys; a duplicate digest is invalid even with a different policy. A charge may use a different policy and positive cost. The result contains snapshots in input order: after all debits on success, or unchanged effective quotas on denial. Its retry delay is the maximum of individual denial delays. A shared backend must implement the optional AtomicMultiBucketBackendInterface; no sequential fallback is provided. It must sample time once, preserve all per-key invariants and commit all charges atomically or none. It may reject unsupported atomic domains. Validate all charges even if one denies; policy errors are exceptions, not quota denials. The memory backend checks its configurable `maxBatchSize` (default 128), all policy identities and total required key/log-entry capacity before committing any debit. This bound limits backend processing, not construction of a caller-supplied batch; bound untrusted input at the application boundary. Expired state can be physically reclaimed during a denied or failed batch. It does not share state across workers.
 
 ## Policies
 
@@ -83,7 +83,7 @@ Namespaces and subject keys are case-sensitive byte strings of 1–1024 bytes. `
 
 ## Failure semantics and bounds
 
-Invalid input throws `InvalidArgumentException`. Normal quota denial is a result, not an exception. Runtime failures implement `Exception\RateLimiterExceptionInterface`: `UnsupportedPolicyException`, `PolicyMismatchException`, `ClockRegressionException`, `BackendCapacityException`, `InvalidStoredStateException`, `BackendFailureException` (known no-commit) and `IndeterminateOperationException` (consume/reset may have committed; do not retry blindly). The core does not silently fail open or fall back to another backend. Accepted quota and the subsequent business operation are not a transaction.
+Invalid input throws `InvalidArgumentException`. Normal quota denial is a result, not an exception. Runtime failures implement `Exception\RateLimiterExceptionInterface`: `UnsupportedPolicyException`, `PolicyMismatchException`, `ClockRegressionException`, `BackendCapacityException`, `InvalidStoredStateException`, `BackendFailureException` (known no-commit) and `IndeterminateOperationException` (consume/reset or the entire atomic batch may have committed; do not retry blindly). The core does not silently fail open or fall back to another backend. Accepted quota and the subsequent business operation are not a transaction.
 
 The memory backend enforces three positive integer bounds: `maxKeys` (retained buckets), `maxLogEntries` (maximum entries per rolling-log policy), and `maxTotalLogEntries` (all physically retained rolling-log timestamp entries; default 100,000). It rejects unsupported per-policy configurations before consuming. A normal quota denial, inspection, or an accepted operation at an already recorded millisecond requires no new log entry. An accepted operation requiring a new timestamp first prunes the addressed log and, under global entry pressure, reclaims one fully expired log if available. Otherwise it prunes the expired prefix of one still-active log whose oldest retained timestamp expires earliest. If no expired log entries exist, it throws `BackendCapacityException` without debiting quota. Foreign-log reclamation uses that log's own window and never changes its full-recovery deadline. Fixed windows and token buckets do not consume the rolling-log entry budget.
 
@@ -107,6 +107,7 @@ php tools/bench-pressure.php  # standalone capacity/rolling-log hot paths
 php tools/bench-log-retry.php # weighted denial with a long active log
 php tools/bench-expiry-churn.php # staggered expiration at capacity
 php tools/bench-bulk-expiry.php # partial expiration of a large active log
+php tools/bench-log-churn.php   # steady-state queue maintenance, latency and memory
 php tools/bench-policy-identity.php # repeated operations with reused policies
 ```
 
