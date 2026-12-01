@@ -12,6 +12,6 @@ final readonly class CompositeRateLimiter implements CompositeRateLimiterInterfa
 
     public function consume(RateLimitCharge $first, RateLimitCharge ...$rest): CompositeRateLimitResult
     {
-        return $this->backend->consumeMany(new RateLimitBatch($first, ...array_values($rest)));
+        return $this->backend->consumeMany(new RateLimitBatch($first, ...$rest));
     }
 }

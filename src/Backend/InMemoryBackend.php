@@ -90,6 +90,7 @@ final class InMemoryBackend implements RateLimitBackendInterface, AtomicMultiBuc
      * @throws \InvalidArgumentException for an invalid cleanup bound.
      * @throws BackendFailureException for a failed clock observation or overlapping operation.
      * @throws ClockRegressionException for a backward clock observation.
+     * @throws InvalidStoredStateException for an inconsistent expiry index.
      */
     public function pruneExpired(int $maxBuckets): int
     {
@@ -99,7 +100,7 @@ final class InMemoryBackend implements RateLimitBackendInterface, AtomicMultiBuc
             $now = $this->time(0);
             $removed = 0;
             while ($removed < $maxBuckets && ($expired = $this->expiredKey($now)) !== null) {
-                $this->forget($expired);
+                $this->forgetExpired($expired, $now);
                 ++$removed;
             }
             return $removed;
@@ -198,6 +199,20 @@ final class InMemoryBackend implements RateLimitBackendInterface, AtomicMultiBuc
         }
     }
 
+    /** Expiry indexes are selection hints, not authority to delete quota. */
+    private function indexedRecord(string $digest): Record
+    {
+        return $this->records[$digest] ?? throw new InvalidStoredStateException('Expiry index references a missing bucket.');
+    }
+
+    private function forgetExpired(string $digest, int $now): void
+    {
+        if ($this->indexedRecord($digest)->expiresAt > $now) {
+            throw new InvalidStoredStateException('Expiry index references an active bucket.');
+        }
+        $this->forget($digest);
+    }
+
     private function expiredKey(int $now): ?string
     {
         $ordinary = $this->expiry->expiredKey($now);
@@ -205,7 +220,7 @@ final class InMemoryBackend implements RateLimitBackendInterface, AtomicMultiBuc
         if ($ordinary === null || $log === null) {
             return $ordinary ?? $log;
         }
-        return $this->records[$ordinary]->expiresAt <= $this->records[$log]->expiresAt ? $ordinary : $log;
+        return $this->indexedRecord($ordinary)->expiresAt <= $this->indexedRecord($log)->expiresAt ? $ordinary : $log;
     }
 
     private function ensureSpace(int $now, int $needed = 1): void
@@ -213,13 +228,19 @@ final class InMemoryBackend implements RateLimitBackendInterface, AtomicMultiBuc
         if ($needed > $this->maxKeys) {
             throw new BackendCapacityException('Requested buckets exceed the backend key bound.');
         }
-        while ($needed > $this->maxKeys - count($this->records)) {
+        $available = $this->maxKeys - count($this->records);
+        while ($needed > $available) {
             $expired = $this->expiredKey($now);
             if ($expired === null) {
                 throw new BackendCapacityException('No space for another active bucket.');
             }
             // Reclaim only as many expired buckets as the admission needs.
-            $this->forget($expired);
+            $this->forgetExpired($expired, $now);
+            $nextAvailable = $this->maxKeys - count($this->records);
+            if ($nextAvailable <= $available) {
+                throw new InvalidStoredStateException('Expired bucket reclamation made no progress.');
+            }
+            $available = $nextAvailable;
         }
     }
 
@@ -229,7 +250,11 @@ final class InMemoryBackend implements RateLimitBackendInterface, AtomicMultiBuc
             throw new BackendCapacityException('Requested log entries exceed the global entry bound.');
         }
         while ($needed > $this->maxTotalLogEntries - $this->totalLogEntries) {
+            $before = $this->totalLogEntries;
             $this->reclaimLogSpace($now);
+            if ($this->totalLogEntries >= $before) {
+                throw new InvalidStoredStateException('Expired log reclamation made no progress.');
+            }
         }
     }
 
@@ -239,7 +264,11 @@ final class InMemoryBackend implements RateLimitBackendInterface, AtomicMultiBuc
         // sufficient; ordinary expired buckets cannot release this budget.
         $expired = $this->logExpiry->expiredKey($now);
         if ($expired !== null) {
-            $this->forget($expired);
+            $record = $this->indexedRecord($expired);
+            if (!$record->value instanceof WindowLog) {
+                throw new InvalidStoredStateException('Log expiry index references a non-log bucket.');
+            }
+            $this->forgetExpired($expired, $now);
             return;
         }
         // A still-active log can contain expired entries. Find one without a
@@ -248,7 +277,16 @@ final class InMemoryBackend implements RateLimitBackendInterface, AtomicMultiBuc
         if ($expired === null) {
             throw new BackendCapacityException('No space for another sliding-window log entry.');
         }
-        $this->pruneLog($expired, $this->records[$expired], $now);
+        $record = $this->indexedRecord($expired);
+        $log = $record->value;
+        if (!$log instanceof WindowLog || $record->expiresAt <= $now || $log->entryCount() === 0) {
+            throw new InvalidStoredStateException('Oldest-entry index references an invalid live log.');
+        }
+        $window = $record->expiresAt - $record->observedAt;
+        if ($log->firstTimestamp() + $window > $now) {
+            throw new InvalidStoredStateException('Oldest-entry index references an unexpired log entry.');
+        }
+        $this->pruneLog($expired, $record, $now);
     }
 
     /** Prune a live log, retaining its original full-recovery deadline. */
