@@ -43,7 +43,7 @@ final class Transitions
         if (!$log instanceof WindowLog) {
             throw new InvalidStoredStateException('Invalid sliding-window payload.');
         }
-        $log->expire($now - $policy->windowMilliseconds);
+        // The owning backend prunes the log and accounts for its entries before evaluation.
         $remaining = $policy->capacity - $log->used();
         $accepted = $cost <= $remaining;
         $expiry = $record->expiresAt ?? $now;

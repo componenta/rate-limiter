@@ -38,6 +38,16 @@ final class WindowLog
         return $this->used;
     }
 
+    public function entryCount(): int
+    {
+        return $this->tail - $this->head;
+    }
+
+    public function needsEntry(int $now): bool
+    {
+        return $this->head === $this->tail || $this->entries[$this->tail - 1][0] !== $now;
+    }
+
     public function append(int $now, int $cost): void
     {
         // Active credit never exceeds 2^52-1. Modular distance from base is

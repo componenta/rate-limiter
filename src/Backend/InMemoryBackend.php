@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace Componenta\RateLimiter\Backend;
 
 use Componenta\RateLimiter\BucketKey;
-use Componenta\RateLimiter\Exception\{BackendCapacityException, BackendFailureException, ClockRegressionException, PolicyMismatchException, UnsupportedPolicyException};
-use Componenta\RateLimiter\Internal\{ExpiryIndex, Limits, Record, Transitions};
+use Componenta\RateLimiter\Exception\{BackendCapacityException, BackendFailureException, ClockRegressionException, InvalidStoredStateException, PolicyMismatchException, UnsupportedPolicyException};
+use Componenta\RateLimiter\Internal\{ExpiryIndex, Limits, Record, Transitions, WindowLog};
 use Componenta\RateLimiter\Policy\{FixedWindowPolicy, SlidingWindowLogPolicy, TokenBucketPolicy};
 use Componenta\RateLimiter\RateLimitBackendInterface;
 use Componenta\RateLimiter\RateLimitResult;
@@ -22,6 +22,8 @@ final class InMemoryBackend implements RateLimitBackendInterface
     /** @var array<string, Record> */
     private array $records = [];
     private readonly ExpiryIndex $expiry;
+    private readonly ExpiryIndex $logExpiry;
+    private int $totalLogEntries = 0;
     private int $highWater = 0;
     private bool $busy = false;
 
@@ -29,10 +31,13 @@ final class InMemoryBackend implements RateLimitBackendInterface
         private readonly ClockInterface $clock,
         private readonly int $maxKeys,
         private readonly int $maxLogEntries,
+        private readonly int $maxTotalLogEntries = 100_000,
     ) {
         Limits::positive($maxKeys, 'maxKeys');
         Limits::positive($maxLogEntries, 'maxLogEntries');
+        Limits::positive($maxTotalLogEntries, 'maxTotalLogEntries');
         $this->expiry = new ExpiryIndex();
+        $this->logExpiry = new ExpiryIndex();
     }
 
     private function __clone(): void
@@ -69,6 +74,24 @@ final class InMemoryBackend implements RateLimitBackendInterface
         try {
             $this->prepare($key, $policy);
             $this->forget($key->digest);
+        } finally {
+            $this->busy = false;
+        }
+    }
+
+    /** Reclaim at most $maxBuckets fully expired buckets; never change active quota. */
+    public function pruneExpired(int $maxBuckets): int
+    {
+        Limits::positive($maxBuckets, 'maxBuckets');
+        $this->enter();
+        try {
+            $now = $this->time(0);
+            $removed = 0;
+            while ($removed < $maxBuckets && ($expired = $this->expiredKey($now)) !== null) {
+                $this->forget($expired);
+                ++$removed;
+            }
+            return $removed;
         } finally {
             $this->busy = false;
         }
@@ -133,8 +156,27 @@ final class InMemoryBackend implements RateLimitBackendInterface
 
     private function forget(string $digest): void
     {
+        $record = $this->records[$digest] ?? null;
+        if ($record === null) {
+            return;
+        }
+        if ($record->value instanceof WindowLog) {
+            $this->totalLogEntries -= $record->value->entryCount();
+            $this->logExpiry->remove($digest);
+        } else {
+            $this->expiry->remove($digest);
+        }
         unset($this->records[$digest]);
-        $this->expiry->remove($digest);
+    }
+
+    private function expiredKey(int $now): ?string
+    {
+        $ordinary = $this->expiry->expiredKey($now);
+        $log = $this->logExpiry->expiredKey($now);
+        if ($ordinary === null || $log === null) {
+            return $ordinary ?? $log;
+        }
+        return $this->records[$ordinary]->expiresAt <= $this->records[$log]->expiresAt ? $ordinary : $log;
     }
 
     private function ensureSpace(int $now): void
@@ -142,13 +184,43 @@ final class InMemoryBackend implements RateLimitBackendInterface
         if (count($this->records) < $this->maxKeys) {
             return;
         }
-        $expired = $this->expiry->expiredKey($now);
+        $expired = $this->expiredKey($now);
         if ($expired === null) {
             throw new BackendCapacityException('No space for another active bucket.');
         }
         // One expired bucket is enough for the new insertion. Reclaim others
         // lazily so even simultaneous expiry cannot require a bulk sweep.
         $this->forget($expired);
+    }
+
+    private function ensureLogSpace(int $now): void
+    {
+        if ($this->totalLogEntries < $this->maxTotalLogEntries) {
+            return;
+        }
+        // Every retained log contains at least one entry. One expired log is
+        // sufficient; ordinary expired buckets cannot release this budget.
+        $expired = $this->logExpiry->expiredKey($now);
+        if ($expired === null) {
+            throw new BackendCapacityException('No space for another sliding-window log entry.');
+        }
+        $this->forget($expired);
+    }
+
+    /** Prune physically retained entries before reserving room for a new timestamp. */
+    private function prepareLog(SlidingWindowLogPolicy $policy, ?Record $record, int $now, int $cost): bool
+    {
+        if ($record === null) {
+            return $cost > 0;
+        }
+        $log = $record->value;
+        if (!$log instanceof WindowLog) {
+            throw new InvalidStoredStateException('Invalid sliding-window payload.');
+        }
+        $before = $log->entryCount();
+        $log->expire($now - $policy->windowMilliseconds);
+        $this->totalLogEntries -= $before - $log->entryCount();
+        return $cost > 0 && $cost <= $policy->capacity - $log->used() && $log->needsEntry($now);
     }
 
     /**
@@ -163,10 +235,21 @@ final class InMemoryBackend implements RateLimitBackendInterface
             if ($record === null && $cost > 0) {
                 $this->ensureSpace($now);
             }
+            $addsEntry = $policy instanceof SlidingWindowLogPolicy && $this->prepareLog($policy, $record, $now, $cost);
+            if ($addsEntry) {
+                $this->ensureLogSpace($now);
+            }
             [$snapshot, $retry, $next] = Transitions::evaluate($policy, $record, $fingerprint, $now, $cost);
             if ($next !== null) {
                 $this->records[$key->digest] = $next;
-                $this->expiry->set($key->digest, $next->expiresAt);
+                if ($next->value instanceof WindowLog) {
+                    if ($addsEntry) {
+                        ++$this->totalLogEntries;
+                    }
+                    $this->logExpiry->set($key->digest, $next->expiresAt);
+                } else {
+                    $this->expiry->set($key->digest, $next->expiresAt);
+                }
             }
             return [$snapshot, $retry];
         } finally {
