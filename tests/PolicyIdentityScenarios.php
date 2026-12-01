@@ -7,8 +7,8 @@ namespace Componenta\RateLimiter\Tests;
 use Componenta\RateLimiter\Backend\InMemoryBackend;
 use Componenta\RateLimiter\BucketKey;
 use Componenta\RateLimiter\Exception\{BackendCapacityException, PolicyMismatchException};
-use Componenta\RateLimiter\Policy\{FixedWindowPolicy, SlidingWindowLogPolicy, TokenBucketPolicy};
-use Componenta\RateLimiter\RateLimiter;
+use Componenta\RateLimiter\Policy\{FixedWindowPolicy, GcraPolicy, SlidingWindowCounterPolicy, SlidingWindowLogPolicy, TokenBucketPolicy};
+use Componenta\RateLimiter\{RateLimitBatch, RateLimitCharge, RateLimiter};
 use PHPUnit\Framework\Assert;
 use RuntimeException;
 
@@ -50,7 +50,15 @@ final class PolicyIdentityScenarios
             ]],
             [new TokenBucketPolicy(4, 2, 10), new TokenBucketPolicy(4, 2, 10), [
                 new TokenBucketPolicy(5, 2, 10), new TokenBucketPolicy(4, 3, 10), new TokenBucketPolicy(4, 2, 11),
-                new TokenBucketPolicy(4, 4, 20), new FixedWindowPolicy(4, 20),
+                new TokenBucketPolicy(4, 4, 20), new FixedWindowPolicy(4, 20), new GcraPolicy(4, 2, 10),
+            ]],
+            [new SlidingWindowCounterPolicy(4, 10), new SlidingWindowCounterPolicy(4, 10), [
+                new SlidingWindowCounterPolicy(5, 10), new SlidingWindowCounterPolicy(4, 11),
+                new FixedWindowPolicy(4, 10), new SlidingWindowLogPolicy(4, 10),
+            ]],
+            [new GcraPolicy(4, 2, 10), new GcraPolicy(4, 2, 10), [
+                new GcraPolicy(5, 2, 10), new GcraPolicy(4, 3, 10), new GcraPolicy(4, 2, 11),
+                new GcraPolicy(4, 4, 20), new TokenBucketPolicy(4, 2, 10),
             ]],
         ];
         foreach ($cases as [$policy, $equivalent, $variants]) {
@@ -111,10 +119,13 @@ final class PolicyIdentityScenarios
             [new FixedWindowPolicy(3, 10), 10],
             [new SlidingWindowLogPolicy(3, 10), 11],
             [new TokenBucketPolicy(3, 1, 10), 20],
+            [new SlidingWindowCounterPolicy(3, 10), 20],
+            [new GcraPolicy(3, 1, 10), 20],
         ] as [$old, $expiry]) {
             foreach ([new FixedWindowPolicy(4, 100), new SlidingWindowLogPolicy(4, 100),
-                new TokenBucketPolicy(4, 1, 100)] as $new) {
-                foreach ([false, true] as $reset) {
+                new TokenBucketPolicy(4, 1, 100), new SlidingWindowCounterPolicy(4, 100),
+                new GcraPolicy(4, 1, 100)] as $new) {
+                foreach ([[false, false], [true, false], [false, true], [true, true]] as [$reset, $atomic]) {
                     $clock = new TestClock();
                     $backend = new InMemoryBackend($clock, 2, 4, 3);
                     $target = BucketKey::from('replacement', 'target');
@@ -129,14 +140,30 @@ final class PolicyIdentityScenarios
                     self::mismatch(fn () => $backend->consume($target, $new, 1));
                     self::mismatch(fn () => $backend->inspect($target, $new));
                     self::mismatch(fn () => $backend->reset($target, $new));
+                    $neighborCharge = new RateLimitCharge($other, $neighbor);
+                    $replacementCharge = new RateLimitCharge($target, $new);
+                    if ($atomic) {
+                        $beforeNeighbor = $backend->inspect($other, $neighbor);
+                        self::mismatch(fn () => $backend->consumeMany(new RateLimitBatch($neighborCharge, $replacementCharge)));
+                        self::mismatch(fn () => $backend->consumeMany(new RateLimitBatch($replacementCharge, $neighborCharge)));
+                        $afterNeighbor = $backend->inspect($other, $neighbor);
+                        self::same([$afterNeighbor->remaining, $afterNeighbor->resetAfterMilliseconds],
+                            [$beforeNeighbor->remaining, $beforeNeighbor->resetAfterMilliseconds]);
+                    }
                     self::same($backend->inspect($target, $old)->remaining < $old->capacity, true);
                     if ($reset) {
                         $backend->reset($target, $old);
                     } else {
                         $clock->ms = $expiry;
                     }
-                    self::same($backend->consume($target, $new, 1)->snapshot->remaining, 3);
-                    self::same($backend->consume($other, $neighbor, 1)->snapshot->remaining, 2);
+                    if ($atomic) {
+                        $result = $backend->consumeMany(new RateLimitBatch($replacementCharge, $neighborCharge));
+                        self::same($result->accepted, true);
+                        self::same(array_map(static fn ($snapshot): int => $snapshot->remaining, $result->snapshots), [3, 2]);
+                    } else {
+                        self::same($backend->consume($target, $new, 1)->snapshot->remaining, 3);
+                        self::same($backend->consume($other, $neighbor, 1)->snapshot->remaining, 2);
+                    }
                     if (!$new instanceof SlidingWindowLogPolicy) {
                         ++$clock->ms;
                         self::same($backend->consume($other, $neighbor, 1)->snapshot->remaining, 1);
@@ -149,6 +176,14 @@ final class PolicyIdentityScenarios
                     self::same($backend->inspect($other, $neighbor)->remaining, $expected);
                     self::same($backend->inspect($target, $new)->remaining, 3);
                     self::capacityFailure(fn () => $backend->consume($third, new FixedWindowPolicy(1, 100), 1));
+                    if ($atomic) {
+                        // A late key-capacity failure must not debit an already
+                        // active candidate, even when it needs no log entries.
+                        $thirdCharge = new RateLimitCharge($third, new FixedWindowPolicy(1, 100));
+                        self::capacityFailure(fn () => $backend->consumeMany(new RateLimitBatch($replacementCharge, $thirdCharge)));
+                        self::same($backend->inspect($target, $new)->remaining, 3);
+                        self::same($backend->inspect($third, $thirdCharge->policy)->remaining, 1);
+                    }
                     $clock->ms = 100;
                     self::same($backend->consume($other, $neighbor, 1)->snapshot->remaining, $expected);
                     self::same($backend->inspect($target, $new)->remaining, 3);
