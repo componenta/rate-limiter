@@ -42,7 +42,7 @@ Reuse the backend and limiter. The backend is **not shared across processes, PHP
 | `SlidingWindowLogPolicy` | `capacity, windowMilliseconds` | Exact quota in `(now - window, now]` | O(min(capacity, windowMilliseconds)) |
 | `TokenBucketPolicy` | `capacity, refillTokens, refillPeriodMilliseconds` | Continuous refill, bounded burst | O(1) |
 
-Fixed windows can allow bursts across boundaries. Token buckets do not enforce a strict rolling-window quota. The rolling log coalesces same-millisecond acceptances in O(1) and prunes expired entries; denial may scan active entries to determine the earliest retry. All costs and policy parameters are positive integers. One operation must fit capacity. A token bucket uses scaled integer credits, not floating-point tokens.
+Fixed windows can allow bursts across boundaries. Token buckets do not enforce a strict rolling-window quota. The rolling log coalesces same-millisecond acceptances in O(1) and prunes expired entries; weighted denial finds the earliest retry by binary search in O(log n) over active entries. Partial expiration and occasional index compaction are amortized linear in removed entries. All costs and policy parameters are positive integers. One operation must fit capacity. A token bucket uses scaled integer credits, not floating-point tokens.
 
 ## Contracts
 
@@ -76,6 +76,7 @@ composer test:coverage   # Xdebug/PCOV required
 composer test:mutation   # Xdebug/PCOV required
 composer bench
 php tools/bench-pressure.php  # standalone capacity/rolling-log hot paths
+php tools/bench-log-retry.php # weighted denial with a long active log
 ```
 
 The same deterministic contract scenarios and model comparisons run via Pest and an autonomous PHP runner. The autonomous runner uses the installed PSR-20 contract if available; otherwise a test-only equivalent interface permits execution without Composer. PHPStan, coverage, mutation and phpbench are separate checks. CI is configured for PHP 8.4 and 8.5. Coverage and mutation thresholds are targets, not a claim that the current build has achieved them.
