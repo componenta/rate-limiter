@@ -81,6 +81,7 @@ php tools/bench-pressure.php  # standalone capacity/rolling-log hot paths
 php tools/bench-log-retry.php # weighted denial with a long active log
 php tools/bench-expiry-churn.php # staggered expiration at capacity
 php tools/bench-bulk-expiry.php # partial expiration of a large active log
+php tools/bench-log-churn.php   # steady-state queue maintenance, latency and memory
 php tools/bench-policy-identity.php # repeated operations with reused policies
 ```
 
