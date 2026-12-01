@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Componenta\RateLimiter\Tests;
 
 use Componenta\RateLimiter\Backend\InMemoryBackend;
-use Componenta\RateLimiter\Exception\BackendCapacityException;
 use Componenta\RateLimiter\Internal\WindowLog;
 use Componenta\RateLimiter\Policy\SlidingWindowLogPolicy;
 use Componenta\RateLimiter\RateLimiter;
@@ -101,14 +100,10 @@ final class WindowLogScenarios
             self::same($limiter->consume('b')->accepted, true);
         }
         ++$clock->ms;
-        try {
-            $limiter->consume('b');
-            throw new RuntimeException('Expected log budget exhaustion.');
-        } catch (BackendCapacityException $e) {
-            self::same($e::class, BackendCapacityException::class);
-        }
-        self::same($limiter->inspect('b')->remaining, 136);
-        self::same($limiter->inspect('a')->remaining, 128);
+        // The budget is full, but another 64 entries of the still-active
+        // foreign log have expired. Reclaim them without touching active weight.
         self::same($limiter->consume('b')->snapshot->remaining, 135);
+        self::same($limiter->inspect('a')->remaining, 128);
+        self::same($limiter->inspect('b')->remaining, 135);
     }
 }

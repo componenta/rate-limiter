@@ -63,6 +63,12 @@ final class WindowLog
         return $this->used;
     }
 
+    /** The caller must own a non-empty log. */
+    public function firstTimestamp(): int
+    {
+        return $this->entries[$this->head][0];
+    }
+
     public function entryCount(): int
     {
         return $this->tail - $this->head;

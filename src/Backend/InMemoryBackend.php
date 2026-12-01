@@ -23,6 +23,7 @@ final class InMemoryBackend implements RateLimitBackendInterface
     private array $records = [];
     private readonly ExpiryIndex $expiry;
     private readonly ExpiryIndex $logExpiry;
+    private readonly ExpiryIndex $logEntryExpiry;
     private int $totalLogEntries = 0;
     private int $highWater = 0;
     private bool $busy = false;
@@ -38,6 +39,7 @@ final class InMemoryBackend implements RateLimitBackendInterface
         Limits::positive($maxTotalLogEntries, 'maxTotalLogEntries');
         $this->expiry = new ExpiryIndex();
         $this->logExpiry = new ExpiryIndex();
+        $this->logEntryExpiry = new ExpiryIndex();
     }
 
     private function __clone(): void
@@ -170,6 +172,7 @@ final class InMemoryBackend implements RateLimitBackendInterface
         if ($record->value instanceof WindowLog) {
             $this->totalLogEntries -= $record->value->entryCount();
             $this->logExpiry->remove($digest);
+            $this->logEntryExpiry->remove($digest);
         } else {
             $this->expiry->remove($digest);
         }
@@ -208,25 +211,45 @@ final class InMemoryBackend implements RateLimitBackendInterface
         // Every retained log contains at least one entry. One expired log is
         // sufficient; ordinary expired buckets cannot release this budget.
         $expired = $this->logExpiry->expiredKey($now);
+        if ($expired !== null) {
+            $this->forget($expired);
+            return;
+        }
+        // A still-active log can contain expired entries. Find one without a
+        // global scan; reclaiming even a single entry suffices for admission.
+        $expired = $this->logEntryExpiry->expiredKey($now);
         if ($expired === null) {
             throw new BackendCapacityException('No space for another sliding-window log entry.');
         }
-        $this->forget($expired);
+        $this->pruneLog($expired, $this->records[$expired], $now);
     }
 
-    /** Prune physically retained entries before reserving room for a new timestamp. */
-    private function prepareLog(SlidingWindowLogPolicy $policy, ?Record $record, int $now, int $cost): bool
+    /** Prune a live log, retaining its original full-recovery deadline. */
+    private function pruneLog(string $digest, Record $record, int $now): WindowLog
     {
-        if ($record === null) {
-            return $cost > 0;
-        }
         $log = $record->value;
         if (!$log instanceof WindowLog) {
             throw new InvalidStoredStateException('Invalid sliding-window payload.');
         }
+        // A sliding record's observation time is its latest acceptance time.
+        $window = $record->expiresAt - $record->observedAt;
         $before = $log->entryCount();
-        $log->expire($now - $policy->windowMilliseconds);
-        $this->totalLogEntries -= $before - $log->entryCount();
+        $log->expire($now - $window);
+        $removed = $before - $log->entryCount();
+        if ($removed > 0) {
+            $this->totalLogEntries -= $removed;
+            $this->logEntryExpiry->set($digest, $log->firstTimestamp() + $window);
+        }
+        return $log;
+    }
+
+    /** Prune physically retained entries before reserving room for a new timestamp. */
+    private function prepareLog(string $digest, SlidingWindowLogPolicy $policy, ?Record $record, int $now, int $cost): bool
+    {
+        if ($record === null) {
+            return $cost > 0;
+        }
+        $log = $this->pruneLog($digest, $record, $now);
         return $cost > 0 && $cost <= $policy->capacity - $log->used() && $log->needsEntry($now);
     }
 
@@ -242,7 +265,7 @@ final class InMemoryBackend implements RateLimitBackendInterface
             if ($record === null && $cost > 0) {
                 $this->ensureSpace($now);
             }
-            $addsEntry = $policy instanceof SlidingWindowLogPolicy && $this->prepareLog($policy, $record, $now, $cost);
+            $addsEntry = $policy instanceof SlidingWindowLogPolicy && $this->prepareLog($key->digest, $policy, $record, $now, $cost);
             if ($addsEntry) {
                 $this->ensureLogSpace($now);
             }
@@ -254,6 +277,9 @@ final class InMemoryBackend implements RateLimitBackendInterface
                         ++$this->totalLogEntries;
                     }
                     $this->logExpiry->set($key->digest, $next->expiresAt);
+                    if ($record === null) {
+                        $this->logEntryExpiry->set($key->digest, $next->expiresAt);
+                    }
                 } else {
                     $this->expiry->set($key->digest, $next->expiresAt);
                 }

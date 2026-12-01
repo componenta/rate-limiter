@@ -119,10 +119,29 @@ final class MixedBudgetScenarios
                 }
                 if (!$failure && $accepted && $kind === 1 && !isset($events[$now]) && $entries($records) >= $budget) {
                     $old = $expired($records, $now, true);
-                    if ($old === null) {
-                        $failure = true;
-                    } else {
+                    if ($old !== null) {
                         unset($records[$old]);
+                    } else {
+                        // No fully expired log: find the earliest expired event
+                        // across still-active logs by scanning the reference model.
+                        $old = null;
+                        $deadline = PHP_INT_MAX;
+                        foreach ($records as $candidate => $record) {
+                            if ($record['kind'] !== 1) {
+                                continue;
+                            }
+                            $at = array_key_first($record['events']) + $window;
+                            if ($at <= $now && $at < $deadline) {
+                                $old = $candidate;
+                                $deadline = $at;
+                            }
+                        }
+                        if ($old === null) {
+                            $failure = true;
+                        } else {
+                            $records[$old]['events'] = array_filter($records[$old]['events'],
+                                static fn (int $at): bool => $at + $window > $now, ARRAY_FILTER_USE_KEY);
+                        }
                     }
                 }
                 $retry = 0;
