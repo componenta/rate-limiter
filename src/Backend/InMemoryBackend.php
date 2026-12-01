@@ -12,6 +12,7 @@ use Componenta\RateLimiter\RateLimitBackendInterface;
 use Componenta\RateLimiter\RateLimitResult;
 use Componenta\RateLimiter\RateLimitSnapshot;
 use DateTimeImmutable;
+use LogicException;
 use Psr\Clock\ClockInterface;
 use Throwable;
 
@@ -36,6 +37,18 @@ final class InMemoryBackend implements RateLimitBackendInterface
 
     private function __clone(): void
     {
+    }
+
+    /** @return array<array-key, mixed> */
+    public function __serialize(): array
+    {
+        throw new LogicException('Live in-memory rate limit state cannot be serialized.');
+    }
+
+    /** @param array<array-key, mixed> $data */
+    public function __unserialize(array $data): void
+    {
+        throw new LogicException('Live in-memory rate limit state cannot be restored from serialization.');
     }
 
     public function consume(BucketKey $key, FixedWindowPolicy|SlidingWindowLogPolicy|TokenBucketPolicy $policy, int $cost): RateLimitResult

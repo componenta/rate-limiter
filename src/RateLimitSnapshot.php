@@ -20,4 +20,26 @@ final readonly class RateLimitSnapshot
             throw new InvalidArgumentException('Invalid quota snapshot.');
         }
     }
+
+    /** @return array{limit: int, remaining: int, resetAfterMilliseconds: int} */
+    public function __serialize(): array
+    {
+        return [
+            'limit' => $this->limit,
+            'remaining' => $this->remaining,
+            'resetAfterMilliseconds' => $this->resetAfterMilliseconds,
+        ];
+    }
+
+    /** @param array<array-key, mixed> $data */
+    public function __unserialize(array $data): void
+    {
+        if (count($data) !== 3
+            || !is_int($data['limit'] ?? null)
+            || !is_int($data['remaining'] ?? null)
+            || !is_int($data['resetAfterMilliseconds'] ?? null)) {
+            throw new InvalidArgumentException('Invalid serialized quota snapshot.');
+        }
+        $this->__construct($data['limit'], $data['remaining'], $data['resetAfterMilliseconds']);
+    }
 }
