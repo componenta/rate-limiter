@@ -19,6 +19,8 @@ final class InMemoryBackend implements RateLimitBackendInterface
 {
     /** @var array<string, Record> */
     private array $records = [];
+    // A conservative lower bound on the next expiry. Stale earlier bounds are safe.
+    private int $nextSweepAt = 0;
     private int $highWater = 0;
     private bool $busy = false;
 
@@ -120,9 +122,14 @@ final class InMemoryBackend implements RateLimitBackendInterface
         if (count($this->records) < $this->maxKeys) {
             return;
         }
-        foreach ($this->records as $digest => $record) {
-            if ($record->expiresAt <= $now) {
-                unset($this->records[$digest]);
+        if ($now >= $this->nextSweepAt) {
+            $this->nextSweepAt = Limits::MAX;
+            foreach ($this->records as $digest => $record) {
+                if ($record->expiresAt <= $now) {
+                    unset($this->records[$digest]);
+                } else {
+                    $this->nextSweepAt = min($this->nextSweepAt, $record->expiresAt);
+                }
             }
         }
         if (count($this->records) >= $this->maxKeys) {
@@ -145,6 +152,7 @@ final class InMemoryBackend implements RateLimitBackendInterface
             [$snapshot, $retry, $next] = Transitions::evaluate($policy, $record, $fingerprint, $now, $cost);
             if ($next !== null) {
                 $this->records[$key->digest] = $next;
+                $this->nextSweepAt = min($this->nextSweepAt, $next->expiresAt);
             }
             return [$snapshot, $retry];
         } finally {

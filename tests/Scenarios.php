@@ -211,6 +211,158 @@ final class Scenarios
         self::result($limiter->consume('a'), false, 0, 1, 1);
     }
 
+    public static function pressure(): void
+    {
+        $clock = new TestClock();
+        $backend = new InMemoryBackend($clock, 2, 1);
+        $long = new RateLimiter('long', new FixedWindowPolicy(1, 100), $backend);
+        $short = new RateLimiter('short', new FixedWindowPolicy(1, 5), $backend);
+        self::result($long->consume('a'), true, 0, 100, 0);
+        self::result($long->consume('b'), true, 0, 100, 0);
+        // Repeated capacity failures cannot evict active state or extend expiry.
+        for ($i = 0; $i < 20; ++$i) {
+            self::throws(BackendCapacityException::class, fn () => $short->consume((string) $i));
+        }
+        $clock->ms = 1;
+        $long->reset('b');
+        self::result($short->consume('c'), true, 0, 5, 0);
+        $clock->ms = 5;
+        self::throws(BackendCapacityException::class, fn () => $long->consume('d'));
+        self::result($short->consume('c'), false, 0, 1, 1);
+        $clock->ms = 6;
+        // A newly inserted bucket may expire earlier than any previously scanned bucket.
+        self::result($long->consume('d'), true, 0, 100, 0);
+        self::same($long->inspect('a')->remaining, 0);
+        $clock->ms = 99;
+        self::throws(BackendCapacityException::class, fn () => $short->consume('e'));
+        $clock->ms = 100;
+        self::result($short->consume('e'), true, 0, 5, 0);
+        self::same($long->inspect('d')->remaining, 0);
+        $clock->ms = 105;
+        self::result($long->consume('f'), true, 0, 100, 0);
+        $clock->ms = 106;
+        self::result($long->consume('g'), true, 0, 100, 0);
+    }
+
+    public static function contractEdges(): void
+    {
+        $clock = new TestClock();
+        $backend = new InMemoryBackend($clock, 3, 10);
+        self::same(BucketKey::from('a', 'bc')->digest, 'b5b147eed3f5fe4ab788c03cfb45fc92f2e5c6dac8ad2d73cf558b947316bfc9');
+        self::same(BucketKey::from("\x00\xff", "\xfe\x00")->digest, '4e1c649238ac91dfcc654994f01c1ab0a6ef7de3ab18296528b5423ebd71dc2b');
+        foreach ([new FixedWindowPolicy(5, 10), new SlidingWindowLogPolicy(5, 10), new TokenBucketPolicy(5, 1, 10)] as $i => $policy) {
+            $key = BucketKey::from('direct', (string) $i);
+            self::same($backend->inspect($key, $policy)->remaining, 5);
+            $first = $backend->consume($key, $policy, 2);
+            self::same([$first->accepted, $first->snapshot->limit, $first->snapshot->remaining], [true, 5, 3]);
+            $calls = $clock->calls;
+            foreach ([-1, 0, 6] as $cost) {
+                self::throws(InvalidArgumentException::class, fn () => $backend->consume($key, $policy, $cost));
+            }
+            self::same($clock->calls, $calls);
+            self::same($backend->consume($key, $policy, 4)->accepted, false);
+            self::same($backend->inspect($key, $policy)->remaining, 3);
+            $other = new RateLimiter('direct', $policy, $backend);
+            self::same($other->consume((string) $i, 3)->accepted, true);
+            self::same($backend->inspect($key, $policy)->remaining, 0);
+            $backend->reset($key, $policy);
+            self::same($backend->inspect($key, $policy)->remaining, 5);
+            // Old immutable results remain snapshots after subsequent operations.
+            self::same($first->snapshot->remaining, 3);
+        }
+        $before = $clock->calls;
+        $tooLarge = new SlidingWindowLogPolicy(11, 11);
+        $key = BucketKey::from('direct', 'unsupported');
+        self::throws(UnsupportedPolicyException::class, fn () => $backend->consume($key, $tooLarge, 1));
+        self::throws(UnsupportedPolicyException::class, fn () => $backend->reset($key, $tooLarge));
+        self::same($clock->calls, $before);
+        $clock = new class implements ClockInterface {
+            public function now(): DateTimeImmutable
+            {
+                return new DateTimeImmutable('1969-12-31T23:59:59.999Z');
+            }
+        };
+        $negative = new RateLimiter('negative', new FixedWindowPolicy(1, 1), new InMemoryBackend($clock, 1, 1));
+        self::throws(BackendFailureException::class, fn () => $negative->consume('a'));
+    }
+
+    public static function mixedModel(): void
+    {
+        // Independent model: track accepted events, and integrate token credits
+        // at every clock tick instead of deriving the next persisted record.
+        mt_srand(74219);
+        foreach ([new FixedWindowPolicy(7, 11), new SlidingWindowLogPolicy(7, 11), new TokenBucketPolicy(7, 3, 5)] as $policy) {
+            $clock = new TestClock();
+            $limiter = new RateLimiter('mixed', $policy, new InMemoryBackend($clock, 3, 11));
+            $events = [[], [], []];
+            $credits = [35, 35, 35];
+            for ($i = 0; $i < 3000; ++$i) {
+                $elapsed = mt_rand(0, 7);
+                $clock->ms += $elapsed;
+                $now = $clock->ms;
+                $key = mt_rand(0, 2);
+                $operation = mt_rand(0, 7);
+                $cost = mt_rand(1, 7);
+                foreach ($events as $k => $list) {
+                    if ($policy instanceof FixedWindowPolicy) {
+                        if ($list !== [] && $now >= $list[0] + 11) {
+                            $events[$k] = [];
+                        }
+                    } elseif ($policy instanceof SlidingWindowLogPolicy) {
+                        $events[$k] = array_values(array_filter($list, static fn (int $t): bool => $t > $now - 11));
+                    } else {
+                        for ($j = 0; $j < $elapsed; ++$j) {
+                            $credits[$k] = min(35, $credits[$k] + 3);
+                        }
+                    }
+                }
+                if ($operation === 0) {
+                    $limiter->reset((string) $key);
+                    $events[$key] = [];
+                    $credits[$key] = 35;
+                }
+                $remaining = $policy instanceof TokenBucketPolicy ? intdiv($credits[$key], 5) : 7 - count($events[$key]);
+                $accepted = $remaining >= $cost;
+                $retry = 0;
+                if ($operation >= 2 && !$accepted) {
+                    if ($policy instanceof FixedWindowPolicy) {
+                        $retry = $events[$key][0] + 11 - $now;
+                    } elseif ($policy instanceof SlidingWindowLogPolicy) {
+                        $retry = $events[$key][$cost - $remaining - 1] + 11 - $now;
+                    } else {
+                        while ($credits[$key] + $retry * 3 < $cost * 5) {
+                            ++$retry;
+                        }
+                    }
+                }
+                if ($operation >= 2 && $accepted) {
+                    $remaining -= $cost;
+                    if ($policy instanceof TokenBucketPolicy) {
+                        $credits[$key] -= $cost * 5;
+                    } else {
+                        for ($j = 0; $j < $cost; ++$j) {
+                            $events[$key][] = $now;
+                        }
+                    }
+                }
+                $reset = 0;
+                if ($policy instanceof TokenBucketPolicy) {
+                    while ($credits[$key] + $reset * 3 < 35) {
+                        ++$reset;
+                    }
+                } elseif ($events[$key] !== []) {
+                    $last = $policy instanceof FixedWindowPolicy ? $events[$key][0] : max($events[$key]);
+                    $reset = $last + 11 - $now;
+                }
+                if ($operation >= 2) {
+                    self::result($limiter->consume((string) $key, $cost), $accepted, $remaining, $reset, $retry);
+                }
+                $snapshot = $limiter->inspect((string) $key);
+                self::same([$snapshot->limit, $snapshot->remaining, $snapshot->resetAfterMilliseconds], [7, $remaining, $reset]);
+            }
+        }
+    }
+
     public static function models(): void
     {
         mt_srand(9173);
@@ -272,6 +424,9 @@ final class Scenarios
         self::sliding();
         self::boundaries();
         self::advanced();
+        self::pressure();
+        self::contractEdges();
+        self::mixedModel();
         self::models();
         return self::$count;
     }

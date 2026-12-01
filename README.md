@@ -42,7 +42,7 @@ Reuse the backend and limiter. The backend is **not shared across processes, PHP
 | `SlidingWindowLogPolicy` | `capacity, windowMilliseconds` | Exact quota in `(now - window, now]` | O(min(capacity, windowMilliseconds)) |
 | `TokenBucketPolicy` | `capacity, refillTokens, refillPeriodMilliseconds` | Continuous refill, bounded burst | O(1) |
 
-Fixed windows can allow bursts across boundaries. Token buckets do not enforce a strict rolling-window quota. The rolling log coalesces same-millisecond acceptances and prunes expired entries; denial may scan active entries to determine the earliest retry. All costs and policy parameters are positive integers. One operation must fit capacity. A token bucket uses scaled integer credits, not floating-point tokens.
+Fixed windows can allow bursts across boundaries. Token buckets do not enforce a strict rolling-window quota. The rolling log coalesces same-millisecond acceptances in O(1) and prunes expired entries; denial may scan active entries to determine the earliest retry. All costs and policy parameters are positive integers. One operation must fit capacity. A token bucket uses scaled integer credits, not floating-point tokens.
 
 ## Contracts
 
@@ -59,7 +59,7 @@ Namespaces and subject keys are case-sensitive byte strings of 1–1024 bytes. `
 
 Invalid input throws `InvalidArgumentException`. Normal quota denial is a result, not an exception. Runtime failures implement `Exception\RateLimiterExceptionInterface`: `UnsupportedPolicyException`, `PolicyMismatchException`, `ClockRegressionException`, `BackendCapacityException`, `InvalidStoredStateException`, `BackendFailureException` (known no-commit) and `IndeterminateOperationException` (consume/reset may have committed; do not retry blindly). The core does not silently fail open or fall back to another backend. Accepted quota and the subsequent business operation are not a transaction.
 
-The memory backend bounds retained keys and rejects unsupported rolling-log configurations before consuming. It never evicts active quota; when a new bucket needs space it scans expired records and refuses insertion if still full. This capacity-pressure path is O(maxKeys); configure both key and log bounds according to actual memory/traffic budgets. It rejects reentrant/overlapping operations and retains a backend-wide time high-water mark, including inspection. Accepted consumption alone extends logical expiry; expired data may be physically pruned later. Time is sampled once per operation, truncated to Unix milliseconds. Time and policy values are bounded by 2^52−1; `capacity * refillPeriodMilliseconds` and `now + maximum recovery horizon` must fit that range. Negative instants and invalid clock results are rejected.
+The memory backend bounds retained keys and rejects unsupported rolling-log configurations before consuming. It never evicts active quota; when a new bucket needs space it scans expired records and refuses insertion if still full. An expiry lower bound avoids scanning again until a bucket could expire; a necessary sweep is O(maxKeys), while repeated full-store failures before that time are O(1). Configure both key and log bounds according to actual memory/traffic budgets. It rejects reentrant/overlapping operations and retains a backend-wide time high-water mark, including inspection. Accepted consumption alone extends logical expiry; expired data may be physically pruned later. Time is sampled once per operation, truncated to Unix milliseconds. Time and policy values are bounded by 2^52−1; `capacity * refillPeriodMilliseconds` and `now + maximum recovery horizon` must fit that range. Negative instants and invalid clock results are rejected.
 
 ## Adapter requirements
 
@@ -75,6 +75,7 @@ composer test:standalone
 composer test:coverage   # Xdebug/PCOV required
 composer test:mutation   # Xdebug/PCOV required
 composer bench
+php tools/bench-pressure.php  # standalone capacity/rolling-log hot paths
 ```
 
 The same deterministic contract scenarios and model comparisons run via Pest and an autonomous PHP runner. The autonomous runner uses the installed PSR-20 contract if available; otherwise a test-only equivalent interface permits execution without Composer. PHPStan, coverage, mutation and phpbench are separate checks. CI is configured for PHP 8.4 and 8.5. Coverage and mutation thresholds are targets, not a claim that the current build has achieved them.

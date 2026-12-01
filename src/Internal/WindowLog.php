@@ -33,7 +33,8 @@ final class WindowLog
     public function append(int $now, int $cost): void
     {
         if (!$this->entries->isEmpty() && $this->entries->top()[0] === $now) {
-            $this->entries->offsetSet($this->entries->count() - 1, [$now, $this->entries->top()[1] + $cost]);
+            $last = $this->entries->pop();
+            $this->entries->push([$now, $last[1] + $cost]);
         } else {
             $this->entries->enqueue([$now, $cost]);
         }
