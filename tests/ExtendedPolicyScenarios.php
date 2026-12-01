@@ -6,7 +6,7 @@ namespace Componenta\RateLimiter\Tests;
 
 use Componenta\RateLimiter\Backend\InMemoryBackend;
 use Componenta\RateLimiter\Exception\{BackendFailureException, PolicyMismatchException};
-use Componenta\RateLimiter\Policy\{GcraPolicy, SlidingWindowCounterPolicy, TokenBucketPolicy};
+use Componenta\RateLimiter\Policy\{FixedWindowPolicy, GcraPolicy, SlidingWindowCounterPolicy, SlidingWindowLogPolicy, TokenBucketPolicy};
 use Componenta\RateLimiter\{RateLimiter, RateLimitResult, RateLimitSnapshot};
 use InvalidArgumentException;
 use PHPUnit\Framework\Assert;
@@ -230,11 +230,44 @@ final class ExtendedPolicyScenarios
         }
     }
 
+    /** Inspection must not insert even an immediately expired record. */
+    public static function inspectionOwnership(): int
+    {
+        $checksBefore = self::$checks;
+        foreach ([
+            new FixedWindowPolicy(4, 10),
+            new SlidingWindowLogPolicy(4, 10),
+            new SlidingWindowCounterPolicy(4, 10),
+            new TokenBucketPolicy(4, 1, 10),
+            new GcraPolicy(4, 1, 10),
+        ] as $policy) {
+            $clock = new TestClock();
+            $clock->ms = 123;
+            $backend = new InMemoryBackend($clock, 1, 10);
+            $limiter = new RateLimiter('inspect-only', $policy, $backend);
+            self::same(self::snapshot($limiter->inspect('absent')), [4, 4, 0]);
+            self::same($backend->pruneExpired(1), 0);
+            self::same(self::snapshot($limiter->inspect('another')), [4, 4, 0]);
+            self::same($backend->pruneExpired(1), 0);
+            // Inspecting a live record cannot prolong its logical expiry.
+            $charged = $limiter->consume('x', 4);
+            $expiry = $clock->ms + $charged->snapshot->resetAfterMilliseconds;
+            $clock->ms = $expiry - 1;
+            self::same($limiter->inspect('x')->resetAfterMilliseconds, 1);
+            $clock->ms = $expiry;
+            self::same(self::snapshot($limiter->inspect('x')), [4, 4, 0]);
+            self::same($backend->pruneExpired(1), 0);
+            self::same($limiter->consume('other', 4)->accepted, true);
+        }
+        return self::$checks - $checksBefore;
+    }
+
     public static function run(): int
     {
         self::$checks = 0;
         self::boundaries();
         self::largeRationalVectors();
+        self::inspectionOwnership();
         self::counterModel();
         self::gcraModel();
         return self::$checks;
