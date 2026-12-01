@@ -55,7 +55,7 @@ final class CompositeScenarios
         return [$result->accepted, array_map(self::snapshot(...), $result->snapshots), $result->retryAfterMilliseconds];
     }
 
-    private static function atomicDecisions(): void
+    public static function atomicDecisions(): void
     {
         $clock = new TestClock();
         $backend = new InMemoryBackend($clock, 4, 8, 8);
@@ -105,7 +105,7 @@ final class CompositeScenarios
         self::same($backend->inspect($ip->key, $ip->policy)->remaining, 3);
     }
 
-    private static function capacity(): void
+    public static function capacity(): void
     {
         $clock = new TestClock();
         $backend = new InMemoryBackend($clock, 2, 4, 2, 3);
@@ -164,7 +164,7 @@ final class CompositeScenarios
         self::same($backend->inspect($b->key, $p)->remaining, 3);
     }
 
-    private static function batchBoundaries(): void
+    public static function batchBoundaries(): void
     {
         $clock = new TestClock();
         $policy = new FixedWindowPolicy(2, 10);
@@ -228,7 +228,7 @@ final class CompositeScenarios
         }
     }
 
-    private static function drainAndRefill(): void
+    public static function drainAndRefill(): void
     {
         $clock = new TestClock();
         $backend = new InMemoryBackend($clock, 5, 2, 1, 5);
@@ -280,7 +280,7 @@ final class CompositeScenarios
         }
     }
 
-    private static function reentrancy(): void
+    public static function reentrancy(): void
     {
         $clock = new class implements ClockInterface {
             public ?CompositeRateLimiter $limiter = null;
@@ -307,7 +307,7 @@ final class CompositeScenarios
         self::same($limiter->consume($charge)->accepted, true);
     }
 
-    private static function model(): void
+    public static function model(): void
     {
         $clock = new TestClock();
         $actual = new InMemoryBackend($clock, 12, 12, 120);
@@ -366,7 +366,7 @@ final class CompositeScenarios
         }
     }
 
-    private static function valuesAndDelegation(): void
+    public static function valuesAndDelegation(): void
     {
         $a = RateLimitCharge::from('a', 'x', new SlidingWindowCounterPolicy(4, 10), 2);
         $b = RateLimitCharge::from('b', 'x', new GcraPolicy(5, 2, 10), 3);
@@ -425,7 +425,7 @@ final class CompositeScenarios
     }
 
     /** Exercise reconstruction from malformed object layouts, not only constructor calls. */
-    private static function serialization(): void
+    public static function serialization(): void
     {
         $key = BucketKey::from('scope', 'subject');
         $snapshot = new RateLimitSnapshot(5, 2, 10);

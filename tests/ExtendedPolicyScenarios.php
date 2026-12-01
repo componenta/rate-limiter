@@ -70,7 +70,7 @@ final class ExtendedPolicyScenarios
         return $sum;
     }
 
-    private static function counterModel(): void
+    public static function counterModel(): void
     {
         $rng = new Randomizer(new Mt19937(7145));
         foreach ([[1, 1], [4, 8], [7, 11], [17, 3], [3, 29]] as [$capacity, $window]) {
@@ -112,7 +112,7 @@ final class ExtendedPolicyScenarios
         }
     }
 
-    private static function gcraModel(): void
+    public static function gcraModel(): void
     {
         $rng = new Randomizer(new Mt19937(81563));
         foreach ([[1, 3, 17], [5, 3, 1000], [13, 19, 7], [17, 1, 53]] as [$capacity, $rate, $period]) {
@@ -133,7 +133,7 @@ final class ExtendedPolicyScenarios
         }
     }
 
-    private static function boundaries(): void
+    public static function boundaries(): void
     {
         $max = 4503599627370495;
         foreach ([0, -1, $max + 1, PHP_INT_MAX] as $n) {
@@ -195,7 +195,7 @@ final class ExtendedPolicyScenarios
      * GCRA oracle stores absolute rational theoretical arrival time.
      * Both use a binary search or exact rational ceiling for retry delays.
      */
-    private static function largeRationalVectors(): void
+    public static function largeRationalVectors(): void
     {
         foreach ([
             [new SlidingWindowCounterPolicy(1234567, 3647918361), [

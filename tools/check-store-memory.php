@@ -5,7 +5,8 @@ declare(strict_types=1);
 use Componenta\RateLimiter\Backend\InMemoryBackend;
 use Componenta\RateLimiter\BucketKey;
 use Componenta\RateLimiter\Internal\ExpiryIndex;
-use Componenta\RateLimiter\Policy\{FixedWindowPolicy, SlidingWindowLogPolicy, TokenBucketPolicy};
+use Componenta\RateLimiter\Policy\{FixedWindowPolicy, GcraPolicy, SlidingWindowCounterPolicy, SlidingWindowLogPolicy, TokenBucketPolicy};
+use Componenta\RateLimiter\{RateLimitBatch, RateLimitCharge};
 use Componenta\RateLimiter\Tests\TestClock;
 
 // Standalone, isolated memory regression check. An optional checkout path
@@ -80,17 +81,43 @@ checkRelease('expiry index', static function () use ($size): array {
     }];
 });
 
-foreach (['fixed', 'log', 'mixed'] as $mode) {
+foreach (['fixed', 'log', 'mixed', 'atomic'] as $mode) {
     checkRelease($mode . ' backend', static function () use ($size, $mode): array {
         $clock = new TestClock();
         $backend = new InMemoryBackend($clock, $size, 1, $size);
-        $policies = [new FixedWindowPolicy(1, 10), new SlidingWindowLogPolicy(1, 10), new TokenBucketPolicy(1, 1, 10)];
+        // All policies fully recover after ten milliseconds at these aligned
+        // timestamps, including the two-window counter.
+        $policies = [
+            new FixedWindowPolicy(1, 10),
+            new SlidingWindowLogPolicy(1, 10),
+            new TokenBucketPolicy(1, 1, 10),
+            new SlidingWindowCounterPolicy(1, 5),
+            new GcraPolicy(1, 1, 10),
+        ];
         return [$backend, static function () use ($backend, $policies, $size, $mode): void {
+            if ($mode === 'atomic') {
+                for ($offset = 0; $offset < $size; $offset += 128) {
+                    $charges = [];
+                    for ($i = $offset; $i < min($size, $offset + 128); ++$i) {
+                        $charges[] = new RateLimitCharge(BucketKey::from('memory-check', (string) $i), $policies[$i % count($policies)]);
+                    }
+                    $result = $backend->consumeMany(new RateLimitBatch(...$charges));
+                    if (!$result->accepted || count($result->snapshots) !== count($charges)) {
+                        throw new RuntimeException('Unexpected atomic fill decision.');
+                    }
+                    foreach ($result->snapshots as $snapshot) {
+                        if ($snapshot->remaining !== 0 || $snapshot->resetAfterMilliseconds !== 10) {
+                            throw new RuntimeException('Unexpected atomic fill quota.');
+                        }
+                    }
+                }
+                return;
+            }
             for ($i = 0; $i < $size; ++$i) {
                 $policy = match ($mode) {
                     'fixed' => $policies[0],
                     'log' => $policies[1],
-                    default => $policies[$i % 3],
+                    default => $policies[$i % count($policies)],
                 };
                 if (!$backend->consume(BucketKey::from('memory-check', (string) $i), $policy, 1)->accepted) {
                     throw new RuntimeException('Unexpected fill denial.');
@@ -101,6 +128,9 @@ foreach (['fixed', 'log', 'mixed'] as $mode) {
             $removed = 0;
             while (($batch = $backend->pruneExpired(128)) > 0) {
                 $removed += $batch;
+                if ($removed > $size) {
+                    throw new RuntimeException('Cleanup reported more removals than retained buckets.');
+                }
             }
             if ($removed !== $size || $backend->inspect(BucketKey::from('memory-check', '0'), $policies[0])->remaining !== 1) {
                 throw new RuntimeException('Unexpected quota after full cleanup.');
