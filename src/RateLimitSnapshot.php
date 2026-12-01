@@ -7,6 +7,12 @@ namespace Componenta\RateLimiter;
 use Componenta\RateLimiter\Internal\Limits;
 use InvalidArgumentException;
 
+/**
+ * Logical quota at the evaluation instant, independent of backend admission capacity.
+ *
+ * Remaining counts whole units allowed by the policy, not free storage slots.
+ * Reset delay is time until full quota without further consumption.
+ */
 final readonly class RateLimitSnapshot
 {
     public function __construct(

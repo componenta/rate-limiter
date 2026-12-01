@@ -9,6 +9,7 @@ interface InspectableRateLimiterInterface
     /**
      * Observe immediately available quota at one authoritative instant.
      * Does not debit, reserve, create a bucket, or extend logical expiry.
+     * Reports logical policy quota, not backend resource admission capacity.
      * The snapshot is advisory, not a guarantee of later acceptance.
      *
      * @throws \InvalidArgumentException for an invalid key.
