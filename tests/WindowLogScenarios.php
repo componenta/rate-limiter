@@ -29,6 +29,7 @@ final class WindowLogScenarios
     {
         self::$checks = 0;
         self::bulkExpiry();
+        self::expiryBoundaries();
         self::budgetAfterBulkExpiry();
         return self::$checks;
     }
@@ -78,6 +79,61 @@ final class WindowLogScenarios
                 throw new RuntimeException('Expected invalid deficit to fail.');
             } catch (\LogicException $e) {
                 self::same($e::class, \LogicException::class);
+            }
+        }
+    }
+
+    public static function expiryBoundaries(): void
+    {
+        // Exercise the length of the *live* suffix, not only the number of
+        // expired entries in a much larger queue. A nonzero head also covers
+        // sparse numeric indexes left by an earlier short expiration.
+        foreach ([1, 2, 62, 63, 64, 65, 66, 127, 128, 129] as $size) {
+            foreach ([0, 3] as $prefix) {
+                foreach (array_unique([0, 1, intdiv($size, 2), min(63, $size), min(64, $size), $size - 1, $size]) as $expired) {
+                    $log = new WindowLog();
+                    $events = [];
+                    for ($i = 0; $i < $size + $prefix; ++$i) {
+                        $time = 10 + 2 * $i;
+                        $weight = 1 + $i % 5;
+                        $log->append($time, $weight);
+                        $events[] = [$time, $weight];
+                    }
+                    if ($prefix > 0) {
+                        $log->expire($events[$prefix - 1][0]);
+                        $events = array_slice($events, $prefix);
+                    }
+                    $now = $events[array_key_last($events)][0];
+                    $cutoff = $expired === 0 ? $events[0][0] - 1 : $events[$expired - 1][0];
+                    // Check both sides of the boundary, then repeat the same
+                    // expiration to verify that it cannot release quota twice.
+                    foreach ([$cutoff - 1, $cutoff, $cutoff] as $at) {
+                        $log->expire($at);
+                        $events = array_values(array_filter($events, static fn (array $event): bool => $event[0] > $at));
+                        $used = array_sum(array_column($events, 1));
+                        self::same($log->used(), $used);
+                        self::same($log->entryCount(), count($events));
+                        self::same($log->needsEntry($now), $events === []);
+                        if ($events !== []) {
+                            self::same($log->firstTimestamp(), $events[0][0]);
+                            self::same($log->retryAfter(1, $now, 1000), $events[0][0] + 1000 - $now);
+                            self::same($log->retryAfter($used, $now, 1000), $events[array_key_last($events)][0] + 1000 - $now);
+                        }
+                    }
+                    // An emptied or compacted queue must still accept new
+                    // timestamps and coalesce multiple operations at one time.
+                    $log->append($now + 1, 2);
+                    $log->append($now + 1, 3);
+                    $events[] = [$now + 1, 5];
+                    self::same($log->used(), array_sum(array_column($events, 1)));
+                    self::same($log->entryCount(), count($events));
+                    self::same($log->firstTimestamp(), $events[0][0]);
+                    self::same($log->needsEntry($now + 1), false);
+                    $log->expire($now + 1);
+                    self::same($log->used(), 0);
+                    self::same($log->entryCount(), 0);
+                    self::same($log->needsEntry($now + 1), true);
+                }
             }
         }
     }
