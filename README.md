@@ -100,6 +100,7 @@ composer install
 composer test
 composer analyse
 composer test:standalone
+composer test:memory     # isolated regression check for full storage release
 composer test:coverage   # Xdebug/PCOV required
 composer test:mutation   # Xdebug/PCOV required
 composer bench                      # single policies and accepted/denied batches (1–128 charges)
@@ -112,6 +113,6 @@ php tools/bench-store-drain.php # retained memory after full bucket cleanup and 
 php tools/bench-policy-identity.php # repeated operations with reused policies
 ```
 
-The same deterministic contract scenarios and model comparisons run via Pest and an autonomous PHP runner. Pest fails on reported test issues, and the standalone runner treats unsuppressed PHP diagnostics as failures even if caught by code under test. Correct return values alone cannot hide warnings or notices. The autonomous runner uses the installed PSR-20 contract if available; otherwise a test-only equivalent interface permits execution without Composer. PHPStan, coverage, mutation and phpbench are separate checks. CI is configured for PHP 8.4 and 8.5. Coverage and mutation thresholds are targets, not a claim that the current build has achieved them.
+The same deterministic contract scenarios and model comparisons run via Pest and an autonomous PHP runner. Pest fails on reported test issues, and the standalone runner treats unsuppressed PHP diagnostics as failures even if caught by code under test. Correct return values alone cannot hide warnings or notices. The autonomous runner uses the installed PSR-20 contract if available; otherwise a test-only equivalent interface permits execution without Composer. The isolated memory regression check warms a separate instance, fills and drains the same index/backend twice, and compares retained PHP allocations with the measured growth using a tolerant relative bound. It checks full drainage, not process RSS or sparse-table compaction, and does not run inside each mutation test. PHPStan, coverage, mutation and phpbench are separate checks. CI is configured for PHP 8.4 and 8.5. Coverage and mutation thresholds are targets, not a claim that the current build has achieved them.
 
 MIT.

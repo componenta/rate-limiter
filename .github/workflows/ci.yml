@@ -19,6 +19,7 @@ jobs:
       - run: composer install --no-interaction --prefer-dist
       - run: composer analyse
       - run: composer test:standalone
+      - run: composer test:memory
       - run: composer test:coverage
       - name: Run policy and composite benchmarks (informational timings)
         if: matrix.php == '8.4'
