@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Componenta\RateLimiter\Policy;
 
 use Componenta\RateLimiter\Internal\Limits;
+use InvalidArgumentException;
 
 final readonly class FixedWindowPolicy
 {
@@ -18,5 +19,25 @@ final readonly class FixedWindowPolicy
         Limits::positive($capacity, 'capacity');
         Limits::positive($windowMilliseconds, 'windowMilliseconds');
         $this->fingerprint = hash('sha256', "v1|fixed-window|{$capacity}|{$windowMilliseconds}");
+    }
+
+    /** @return array{capacity: int, windowMilliseconds: int} */
+    public function __serialize(): array
+    {
+        return [
+            'capacity' => $this->capacity,
+            'windowMilliseconds' => $this->windowMilliseconds,
+        ];
+    }
+
+    /** @param array<array-key, mixed> $data */
+    public function __unserialize(array $data): void
+    {
+        if (count($data) !== 2
+            || !is_int($data['capacity'] ?? null)
+            || !is_int($data['windowMilliseconds'] ?? null)) {
+            throw new InvalidArgumentException('Invalid serialized policy parameters.');
+        }
+        $this->__construct($data['capacity'], $data['windowMilliseconds']);
     }
 }

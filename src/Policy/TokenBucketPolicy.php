@@ -25,4 +25,26 @@ final readonly class TokenBucketPolicy
         }
         $this->fingerprint = hash('sha256', "v1|token-bucket|{$capacity}|{$refillTokens}|{$refillPeriodMilliseconds}");
     }
+
+    /** @return array{capacity: int, refillTokens: int, refillPeriodMilliseconds: int} */
+    public function __serialize(): array
+    {
+        return [
+            'capacity' => $this->capacity,
+            'refillTokens' => $this->refillTokens,
+            'refillPeriodMilliseconds' => $this->refillPeriodMilliseconds,
+        ];
+    }
+
+    /** @param array<array-key, mixed> $data */
+    public function __unserialize(array $data): void
+    {
+        if (count($data) !== 3
+            || !is_int($data['capacity'] ?? null)
+            || !is_int($data['refillTokens'] ?? null)
+            || !is_int($data['refillPeriodMilliseconds'] ?? null)) {
+            throw new InvalidArgumentException('Invalid serialized policy parameters.');
+        }
+        $this->__construct($data['capacity'], $data['refillTokens'], $data['refillPeriodMilliseconds']);
+    }
 }
