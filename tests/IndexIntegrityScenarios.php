@@ -33,13 +33,18 @@ final class IndexIntegrityScenarios
         }
     }
 
-    private static function corrupt(InMemoryBackend $backend, string $index, BucketKey $key, int $deadline): void
+    private static function index(InMemoryBackend $backend, string $name): ExpiryIndex
     {
-        $value = new ReflectionProperty(InMemoryBackend::class, $index)->getValue($backend);
+        $value = new ReflectionProperty(InMemoryBackend::class, $name)->getValue($backend);
         if (!$value instanceof ExpiryIndex) {
             throw new RuntimeException('Unexpected fault injection target.');
         }
-        $value->set($key->digest, $deadline);
+        return $value;
+    }
+
+    private static function corrupt(InMemoryBackend $backend, string $index, BucketKey $key, int $deadline): void
+    {
+        self::index($backend, $index)->set($key->digest, $deadline);
     }
 
     private static function failsClosed(callable $operation): void
@@ -99,6 +104,41 @@ final class IndexIntegrityScenarios
         self::corrupt($backend, 'logExpiry', $b, 0);
         self::failsClosed(fn () => $backend->pruneExpired(1));
         self::same($backend->inspect($c, $fixed)->remaining, 4);
+
+        // An expired real record placed in the wrong heap must not be deleted
+        // through that heap: forget() removes only the record's real indexes.
+        foreach (['expiry', 'logExpiry'] as $wrongIndex) {
+            $clock = new TestClock();
+            $backend = new InMemoryBackend($clock, 1, 4, 4);
+            $policy = $wrongIndex === 'expiry' ? $log : $fixed;
+            self::same($backend->consume($a, $policy, 1)->accepted, true);
+            $clock->ms = 10;
+            self::corrupt($backend, $wrongIndex, $a, 0);
+            self::failsClosed(fn () => $backend->pruneExpired(1));
+            self::failsClosed(fn () => $backend->consume($b, $fixed, 1));
+            self::index($backend, $wrongIndex)->remove($a->digest);
+            self::same($backend->pruneExpired(1), 1);
+            self::same($backend->pruneExpired(1), 0);
+        }
+
+        // Even when another heap has an earlier *genuine* expiration, a
+        // false deadline in a due peer must not be masked by that candidate.
+        foreach ([false, true] as $logFirst) {
+            $clock = new TestClock();
+            $backend = new InMemoryBackend($clock, 2, 4, 4);
+            $due = $logFirst ? new SlidingWindowLogPolicy(4, 10) : $fixed;
+            $live = $logFirst ? new FixedWindowPolicy(4, 20) : new SlidingWindowLogPolicy(4, 20);
+            self::same($backend->consume($a, $due, 1)->accepted, true);
+            self::same($backend->consume($b, $live, 1)->accepted, true);
+            $clock->ms = 10;
+            $wrongIndex = $logFirst ? 'expiry' : 'logExpiry';
+            self::corrupt($backend, $wrongIndex, $b, 0);
+            self::failsClosed(fn () => $backend->pruneExpired(1));
+            self::corrupt($backend, $wrongIndex, $b, 20);
+            self::same($backend->pruneExpired(1), 1);
+            self::same($backend->inspect($b, $live)->remaining, 3);
+            self::same($backend->pruneExpired(1), 0);
+        }
 
         // Entry pressure on an atomic batch: the other eligible bucket must
         // not be debited when the foreign log's index lies about its expiry.

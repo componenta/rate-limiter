@@ -7,7 +7,7 @@ namespace Componenta\RateLimiter\Tests;
 use Componenta\RateLimiter\Backend\InMemoryBackend;
 use Componenta\RateLimiter\Exception\{BackendFailureException, ClockRegressionException};
 use Componenta\RateLimiter\Policy\{FixedWindowPolicy, GcraPolicy, SlidingWindowCounterPolicy, SlidingWindowLogPolicy, TokenBucketPolicy};
-use Componenta\RateLimiter\{BucketKey, RateLimitBatch, RateLimitCharge, RateLimiter};
+use Componenta\RateLimiter\{RateLimitBatch, RateLimitCharge, RateLimiter};
 use DateTimeImmutable;
 use Fiber;
 use PHPUnit\Framework\Assert;

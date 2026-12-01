@@ -100,7 +100,7 @@ final class InMemoryBackend implements RateLimitBackendInterface, AtomicMultiBuc
             $now = $this->time(0);
             $removed = 0;
             while ($removed < $maxBuckets && ($expired = $this->expiredKey($now)) !== null) {
-                $this->forgetExpired($expired, $now);
+                $this->forget($expired);
                 ++$removed;
             }
             return $removed;
@@ -205,22 +205,32 @@ final class InMemoryBackend implements RateLimitBackendInterface, AtomicMultiBuc
         return $this->records[$digest] ?? throw new InvalidStoredStateException('Expiry index references a missing bucket.');
     }
 
-    private function forgetExpired(string $digest, int $now): void
+    /** Validate index ownership and expiration before selecting a deletion. */
+    private function expiredRecord(string $digest, int $now, bool $isLog): Record
     {
-        if ($this->indexedRecord($digest)->expiresAt > $now) {
+        $record = $this->indexedRecord($digest);
+        if (($record->value instanceof WindowLog) !== $isLog) {
+            throw new InvalidStoredStateException('Expiry index references a bucket of the wrong kind.');
+        }
+        if ($record->expiresAt > $now) {
             throw new InvalidStoredStateException('Expiry index references an active bucket.');
         }
-        $this->forget($digest);
+        return $record;
     }
 
     private function expiredKey(int $now): ?string
     {
         $ordinary = $this->expiry->expiredKey($now);
         $log = $this->logExpiry->expiredKey($now);
-        if ($ordinary === null || $log === null) {
+        // Validate both due heads, including the one that would not be
+        // selected. Otherwise a wrong-kind record can leave its stale index
+        // behind on removal, or a corrupt deadline can be masked by a peer.
+        $ordinaryRecord = $ordinary === null ? null : $this->expiredRecord($ordinary, $now, false);
+        $logRecord = $log === null ? null : $this->expiredRecord($log, $now, true);
+        if ($ordinaryRecord === null || $logRecord === null) {
             return $ordinary ?? $log;
         }
-        return $this->indexedRecord($ordinary)->expiresAt <= $this->indexedRecord($log)->expiresAt ? $ordinary : $log;
+        return $ordinaryRecord->expiresAt <= $logRecord->expiresAt ? $ordinary : $log;
     }
 
     private function ensureSpace(int $now, int $needed = 1): void
@@ -235,7 +245,7 @@ final class InMemoryBackend implements RateLimitBackendInterface, AtomicMultiBuc
                 throw new BackendCapacityException('No space for another active bucket.');
             }
             // Reclaim only as many expired buckets as the admission needs.
-            $this->forgetExpired($expired, $now);
+            $this->forget($expired);
             $nextAvailable = $this->maxKeys - count($this->records);
             if ($nextAvailable <= $available) {
                 throw new InvalidStoredStateException('Expired bucket reclamation made no progress.');
@@ -264,11 +274,8 @@ final class InMemoryBackend implements RateLimitBackendInterface, AtomicMultiBuc
         // sufficient; ordinary expired buckets cannot release this budget.
         $expired = $this->logExpiry->expiredKey($now);
         if ($expired !== null) {
-            $record = $this->indexedRecord($expired);
-            if (!$record->value instanceof WindowLog) {
-                throw new InvalidStoredStateException('Log expiry index references a non-log bucket.');
-            }
-            $this->forgetExpired($expired, $now);
+            $this->expiredRecord($expired, $now, true);
+            $this->forget($expired);
             return;
         }
         // A still-active log can contain expired entries. Find one without a
