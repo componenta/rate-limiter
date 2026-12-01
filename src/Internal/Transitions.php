@@ -27,7 +27,7 @@ final class Transitions
         $used = self::integerValue($record, 0);
         $remaining = $policy->capacity - $used;
         $accepted = $cost <= $remaining;
-        $expiry = $record?->expiresAt ?? $now + $policy->windowMilliseconds;
+        $expiry = $record->expiresAt ?? $now + $policy->windowMilliseconds;
         if ($accepted) {
             $used += $cost;
         }
@@ -39,14 +39,14 @@ final class Transitions
     /** @return array{RateLimitSnapshot, int, ?Record} */
     private static function sliding(SlidingWindowLogPolicy $policy, ?Record $record, string $fingerprint, int $now, int $cost): array
     {
-        $log = $record?->value ?? new WindowLog();
+        $log = $record->value ?? new WindowLog();
         if (!$log instanceof WindowLog) {
             throw new InvalidStoredStateException('Invalid sliding-window payload.');
         }
         $log->expire($now - $policy->windowMilliseconds);
         $remaining = $policy->capacity - $log->used();
         $accepted = $cost <= $remaining;
-        $expiry = $record?->expiresAt ?? $now;
+        $expiry = $record->expiresAt ?? $now;
         $next = null;
         if ($accepted && $cost > 0) {
             $log->append($now, $cost);
@@ -65,7 +65,7 @@ final class Transitions
         $rate = $policy->refillTokens;
         $maximum = $policy->capacity * $period;
         $credit = self::integerValue($record, $maximum);
-        $elapsed = $now - ($record?->observedAt ?? $now);
+        $elapsed = $now - ($record->observedAt ?? $now);
         $credit = $elapsed >= Limits::ceilDiv($maximum - $credit, $rate) ? $maximum : $credit + $elapsed * $rate;
         $charge = $cost * $period;
         $accepted = $charge <= $credit;
@@ -80,7 +80,7 @@ final class Transitions
 
     private static function integerValue(?Record $record, int $default): int
     {
-        $value = $record?->value ?? $default;
+        $value = $record->value ?? $default;
         if (!is_int($value)) {
             throw new InvalidStoredStateException('Invalid integer payload.');
         }

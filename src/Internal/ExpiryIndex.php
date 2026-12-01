@@ -7,9 +7,9 @@ namespace Componenta\RateLimiter\Internal;
 /** @internal Indexed minimum heap: exactly one deadline per retained bucket. */
 final class ExpiryIndex
 {
-    /** @var list<string> */
+    /** @var array<int, string> */
     private array $keys = [];
-    /** @var list<int> */
+    /** @var array<int, int> */
     private array $deadlines = [];
     /** @var array<string, int> */
     private array $positions = [];
