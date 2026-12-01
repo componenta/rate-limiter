@@ -176,7 +176,12 @@ final class InMemoryBackend implements RateLimitBackendInterface
         } else {
             $this->expiry->remove($digest);
         }
-        unset($this->records[$digest]);
+        if (count($this->records) === 1) {
+            // Release the backing table when the final bucket is removed.
+            $this->records = [];
+        } else {
+            unset($this->records[$digest]);
+        }
     }
 
     private function expiredKey(int $now): ?string

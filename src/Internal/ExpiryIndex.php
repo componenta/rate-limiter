@@ -44,6 +44,14 @@ final class ExpiryIndex
             return;
         }
         $last = count($this->keys) - 1;
+        if ($last === 0) {
+            // PHP arrays retain their allocated capacity after unset/array_pop.
+            // Release the backing tables once the index has become empty.
+            $this->keys = [];
+            $this->deadlines = [];
+            $this->positions = [];
+            return;
+        }
         $old = $this->deadlines[$position];
         unset($this->positions[$key]);
         if ($position === $last) {
