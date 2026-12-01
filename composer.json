@@ -22,6 +22,7 @@
     "scripts": {
         "test": "pest",
         "test:standalone": "@php tests/run.php",
+        "test:memory": "@php tools/check-store-memory.php",
         "analyse": "phpstan analyse --no-progress",
         "test:coverage": "pest --coverage --min=95",
         "test:mutation": "pest --mutate --everything --min=90",
