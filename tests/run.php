@@ -55,6 +55,7 @@ $count = \Componenta\RateLimiter\Tests\Scenarios::run() + \Componenta\RateLimite
     + \Componenta\RateLimiter\Tests\ResourceBudgetScenarios::run()
     + \Componenta\RateLimiter\Tests\WindowLogScenarios::run()
     + \Componenta\RateLimiter\Tests\BackendConformance::memory()
+    + \Componenta\RateLimiter\Tests\BackendConformance::memoryAtomic()
     + \Componenta\RateLimiter\Tests\MixedBudgetScenarios::run()
     + \Componenta\RateLimiter\Tests\ForeignExpiryScenarios::run()
     + \Componenta\RateLimiter\Tests\ExtendedPolicyScenarios::run()

@@ -8,7 +8,7 @@ use Componenta\RateLimiter\Backend\InMemoryBackend;
 use Componenta\RateLimiter\BucketKey;
 use Componenta\RateLimiter\Exception\PolicyMismatchException;
 use Componenta\RateLimiter\Policy\{FixedWindowPolicy, GcraPolicy, SlidingWindowCounterPolicy, SlidingWindowLogPolicy, TokenBucketPolicy};
-use Componenta\RateLimiter\{RateLimitBackendInterface, RateLimitResult, RateLimitSnapshot};
+use Componenta\RateLimiter\{AtomicMultiBucketBackendInterface, CompositeRateLimitResult, RateLimitBackendInterface, RateLimitBatch, RateLimitCharge, RateLimitResult, RateLimitSnapshot};
 use InvalidArgumentException;
 use PHPUnit\Framework\Assert;
 use RuntimeException;
@@ -100,6 +100,87 @@ final class BackendConformance
             self::same(self::snapshot($backend->inspect($other, $policy)), [4, 4, 0]);
         }
         return self::$checks;
+    }
+
+    /** @return array{bool, list<array{int, int, int}>, int} */
+    private static function batchResult(CompositeRateLimitResult $result): array
+    {
+        return [$result->accepted, array_map(self::snapshot(...), $result->snapshots), $result->retryAfterMilliseconds];
+    }
+
+    /**
+     * Reusable optional multi-bucket contract, with no memory-backend-specific
+     * assumptions. The fixture must permit at least six buckets and five
+     * simultaneous charges in one atomic domain, with a controllable clock.
+     * @param callable(): array{RateLimitBackendInterface&AtomicMultiBucketBackendInterface, callable(int): void} $fixture
+     */
+    public static function runAtomic(callable $fixture): int
+    {
+        self::$checks = 0;
+        [$backend, $advance] = $fixture();
+        $charges = [
+            RateLimitCharge::from('atomic-conformance', 'fixed', new FixedWindowPolicy(4, 9), 3),
+            RateLimitCharge::from('atomic-conformance', 'log', new SlidingWindowLogPolicy(5, 7), 4),
+            RateLimitCharge::from('atomic-conformance', 'counter', new SlidingWindowCounterPolicy(3, 1), 2),
+            RateLimitCharge::from('atomic-conformance', 'token', new TokenBucketPolicy(6, 2, 4), 5),
+            RateLimitCharge::from('atomic-conformance', 'gcra', new GcraPolicy(5, 1, 3), 4),
+        ];
+        $batch = new RateLimitBatch(...$charges);
+        $reverse = new RateLimitBatch(...array_reverse($charges));
+        foreach ($charges as $charge) {
+            self::same(self::snapshot($backend->inspect($charge->key, $charge->policy)), [$charge->policy->capacity, $charge->policy->capacity, 0]);
+        }
+
+        $expected = [[4, 1, 9], [5, 1, 7], [3, 1, 2], [6, 1, 10], [5, 1, 12]];
+        $first = $backend->consumeMany($batch);
+        self::same(self::batchResult($first), [true, $expected, 0]);
+        self::same(self::batchResult($backend->consumeMany($reverse)), [false, array_reverse($expected), 9]);
+        foreach ($charges as $index => $charge) {
+            self::same(self::snapshot($backend->inspect($charge->key, $charge->policy)), $expected[$index]);
+        }
+
+        // A mismatch after an eligible absent bucket, and vice versa, must
+        // reject the entire batch even if no quota debit would otherwise fit.
+        $missing = RateLimitCharge::from('atomic-conformance', 'missing', new FixedWindowPolicy(2, 10));
+        $changed = new RateLimitCharge($charges[0]->key, new FixedWindowPolicy(5, 9));
+        foreach ([new RateLimitBatch($missing, $changed), new RateLimitBatch($changed, $missing)] as $invalid) {
+            self::throws(PolicyMismatchException::class, fn () => $backend->consumeMany($invalid));
+            self::same(self::snapshot($backend->inspect($missing->key, $missing->policy)), [2, 2, 0]);
+            self::same(self::snapshot($backend->inspect($charges[0]->key, $charges[0]->policy)), $expected[0]);
+        }
+
+        // Retry exactly one tick too early: the already recovered buckets
+        // cannot be charged when the fixed window and GCRA still deny.
+        $advance(8);
+        $early = [[4, 1, 1], [5, 5, 0], [3, 3, 0], [6, 5, 2], [5, 3, 4]];
+        self::same(self::batchResult($backend->consumeMany($batch)), [false, $early, 1]);
+        foreach ($charges as $index => $charge) {
+            self::same(self::snapshot($backend->inspect($charge->key, $charge->policy)), $early[$index]);
+        }
+        $advance(1);
+        $after = [[4, 1, 9], [5, 1, 7], [3, 1, 2], [6, 0, 11], [5, 0, 15]];
+        self::same(self::batchResult($backend->consumeMany($batch)), [true, $after, 0]);
+        self::same(self::batchResult($first), [true, $expected, 0]);
+
+        // Single-bucket consumption, reset and batch admission share state.
+        self::same(self::result($backend->consume($charges[0]->key, $charges[0]->policy, 1)), [true, 4, 0, 9, 0]);
+        $backend->reset($charges[0]->key, $charges[0]->policy);
+        $denied = [[4, 4, 0], ...array_slice($after, 1)];
+        self::same(self::batchResult($backend->consumeMany($batch)), [false, $denied, 12]);
+        self::same(self::snapshot($backend->inspect($charges[0]->key, $charges[0]->policy)), [4, 4, 0]);
+        $advance(15);
+        self::same(self::batchResult($backend->consumeMany($batch)), [true, $expected, 0]);
+        return self::$checks;
+    }
+
+    public static function memoryAtomic(): int
+    {
+        return self::runAtomic(static function (): array {
+            $clock = new TestClock();
+            return [new InMemoryBackend($clock, 8, 16, 32), static function (int $milliseconds) use ($clock): void {
+                $clock->ms += $milliseconds;
+            }];
+        });
     }
 
     public static function memory(): int
