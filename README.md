@@ -42,7 +42,7 @@ Reuse the backend and limiter. The in-memory backend cannot be cloned: a shallow
 | `SlidingWindowLogPolicy` | `capacity, windowMilliseconds` | Exact quota in `(now - window, now]` | O(min(capacity, windowMilliseconds)) |
 | `TokenBucketPolicy` | `capacity, refillTokens, refillPeriodMilliseconds` | Continuous refill, bounded burst | O(1) |
 
-Fixed windows can allow bursts across boundaries. Token buckets do not enforce a strict rolling-window quota. The rolling log coalesces same-millisecond acceptances in O(1) and prunes expired entries; weighted denial finds the earliest retry by binary search in O(log n) over active entries. Partial expiration and occasional index compaction are amortized linear in removed entries. All costs and policy parameters are positive integers. One operation must fit capacity. A token bucket uses scaled integer credits, not floating-point tokens.
+Fixed windows can allow bursts across boundaries. Token buckets do not enforce a strict rolling-window quota. The rolling log coalesces same-millisecond acceptances in O(1) and prunes expired entries; weighted denial finds the earliest retry by binary search in O(log n) over active entries. Short expired prefixes are scanned; larger batches use a binary search and a single exact modular-prefix debit, with native array slicing when compaction is due. Expiration and compaction remain amortized linear in removed entries; releasing a large journal is not constant time. All costs and policy parameters are positive integers. One operation must fit capacity. A token bucket uses scaled integer credits, not floating-point tokens.
 
 ## Contracts
 
@@ -80,6 +80,7 @@ composer bench
 php tools/bench-pressure.php  # standalone capacity/rolling-log hot paths
 php tools/bench-log-retry.php # weighted denial with a long active log
 php tools/bench-expiry-churn.php # staggered expiration at capacity
+php tools/bench-bulk-expiry.php # partial expiration of a large active log
 php tools/bench-policy-identity.php # repeated operations with reused policies
 ```
 

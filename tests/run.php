@@ -18,6 +18,7 @@ require __DIR__ . '/CanonicalIdentityScenarios.php';
 require __DIR__ . '/PolicySerializationScenarios.php';
 require __DIR__ . '/ValueSerializationScenarios.php';
 require __DIR__ . '/ResourceBudgetScenarios.php';
+require __DIR__ . '/WindowLogScenarios.php';
 
 $count = \Componenta\RateLimiter\Tests\Scenarios::run() + \Componenta\RateLimiter\Tests\WeightedLogScenarios::run()
     + \Componenta\RateLimiter\Tests\ExpiryScenarios::run()
@@ -31,5 +32,6 @@ $count = \Componenta\RateLimiter\Tests\Scenarios::run() + \Componenta\RateLimite
     + \Componenta\RateLimiter\Tests\CanonicalIdentityScenarios::run()
     + \Componenta\RateLimiter\Tests\PolicySerializationScenarios::run()
     + \Componenta\RateLimiter\Tests\ValueSerializationScenarios::run()
-    + \Componenta\RateLimiter\Tests\ResourceBudgetScenarios::run();
+    + \Componenta\RateLimiter\Tests\ResourceBudgetScenarios::run()
+    + \Componenta\RateLimiter\Tests\WindowLogScenarios::run();
 echo "OK: {$count} assertions\n";

@@ -16,20 +16,45 @@ final class WindowLog
 
     public function expire(int $cutoff): void
     {
-        while ($this->head < $this->tail && $this->entries[$this->head][0] <= $cutoff) {
-            $prefix = $this->entries[$this->head][1];
-            $this->used -= ($prefix - $this->base) & Limits::MAX;
-            $this->base = $prefix;
-            unset($this->entries[$this->head++]);
+        if ($this->head === $this->tail || $this->entries[$this->head][0] > $cutoff) {
+            return;
         }
-        if ($this->head === $this->tail) {
+        // Scan short prefixes cheaply; binary search large expiry batches.
+        $next = $this->head + 1;
+        $probe = $this->head + 63;
+        if ($probe < $this->tail && $this->entries[$probe][0] <= $cutoff) {
+            $next = $probe + 1;
+            $high = $this->tail;
+            while ($next < $high) {
+                $mid = $next + intdiv($high - $next, 2);
+                if ($this->entries[$mid][0] <= $cutoff) {
+                    $next = $mid + 1;
+                } else {
+                    $high = $mid;
+                }
+            }
+        } else {
+            while ($next < $this->tail && $this->entries[$next][0] <= $cutoff) {
+                ++$next;
+            }
+        }
+        // The modular prefix distance releases the entire expired weight exactly.
+        $prefix = $this->entries[$next - 1][1];
+        $this->used -= ($prefix - $this->base) & Limits::MAX;
+        $this->base = $prefix;
+        if ($next === $this->tail) {
             $this->entries = [];
             $this->head = $this->tail = $this->base = 0;
-        } elseif ($this->head >= $this->tail - $this->head) {
-            // Bound index and array fragmentation; amortized linear in removed entries.
-            $this->entries = array_values($this->entries);
-            $this->tail -= $this->head;
+        } elseif ($next >= $this->tail - $next) {
+            // Compact the surviving suffix in native code; offset is relative to
+            // the first retained entry, because earlier indexes were unset.
+            $this->entries = array_slice($this->entries, $next - $this->head);
+            $this->tail -= $next;
             $this->head = 0;
+        } else {
+            while ($this->head < $next) {
+                unset($this->entries[$this->head++]);
+            }
         }
     }
 
