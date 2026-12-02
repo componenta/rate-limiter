@@ -31,6 +31,7 @@ final class WindowLogScenarios
         self::bulkExpiry();
         self::expiryBoundaries();
         self::weightedPrefixOracle();
+        self::storageInvariants();
         self::budgetAfterBulkExpiry();
         return self::$checks;
     }
@@ -192,6 +193,93 @@ final class WindowLogScenarios
                 }
             }
         }
+    }
+
+    /**
+     * Check physical storage, not merely the effective quota. The two
+     * arrays must have matching live indexes, never retain expired entries,
+     * and compact before the index range grows beyond twice the live size.
+     */
+    public static function storageInvariants(): void
+    {
+        $properties = [];
+        foreach (['timestamps', 'prefixes', 'head', 'tail', 'base'] as $name) {
+            $properties[$name] = new \ReflectionProperty(WindowLog::class, $name);
+        }
+        $maximum = 4503599627370495;
+        $log = new WindowLog();
+        $events = [];
+        $used = 0;
+        $now = 0;
+
+        $verify = static function () use ($log, $properties, &$events, &$used, $maximum): void {
+            $timestamps = $properties['timestamps']->getValue($log);
+            $prefixes = $properties['prefixes']->getValue($log);
+            $head = $properties['head']->getValue($log);
+            $tail = $properties['tail']->getValue($log);
+            $base = $properties['base']->getValue($log);
+            $size = count($events);
+
+            self::same($tail - $head, $size);
+            self::same(count($timestamps), $size);
+            self::same(count($prefixes), $size);
+            self::same($log->used(), $used);
+            self::same($log->entryCount(), $size);
+            if ($size === 0) {
+                self::same([$head, $tail, $base, $timestamps, $prefixes], [0, 0, 0, [], []]);
+                return;
+            }
+
+            // Do not require a particular compaction branch or heap-like
+            // ordering of equivalent states; assert a storage-space bound.
+            self::same($head >= 0 && $tail <= 2 * $size, true);
+            self::same(array_keys($timestamps), range($head, $tail - 1));
+            self::same(array_keys($prefixes), array_keys($timestamps));
+            self::same(array_values($timestamps), array_keys($events));
+            $sum = 0;
+            $weights = [];
+            foreach ($events as $weight) {
+                $sum += $weight;
+                $weights[] = $sum;
+            }
+            $actual = array_map(static fn (int $prefix): int => ($prefix - $base) & $maximum, $prefixes);
+            self::same(array_values($actual), $weights);
+        };
+
+        // Move through short scans, long searches and compactions with
+        // a nonzero head. The weights repeatedly cross the modular limit.
+        foreach ([1, 2, 63, 64, 65, 128, 129, 255, 256, 257] as $expireCount) {
+            while (count($events) < 257) {
+                ++$now;
+                $weight = intdiv($maximum, 300) + ($now % 7);
+                $log->append($now, $weight);
+                $events[$now] = $weight;
+                $used += $weight;
+            }
+            $log->append($now, 3);
+            $events[$now] += 3;
+            $used += 3;
+            $verify();
+            $cutoff = array_keys($events)[$expireCount - 1];
+            $log->expire($cutoff);
+            foreach ($events as $timestamp => $weight) {
+                if ($timestamp > $cutoff) {
+                    break;
+                }
+                $used -= $weight;
+                unset($events[$timestamp]);
+            }
+            $verify();
+            $log->expire($cutoff);
+            $verify();
+        }
+
+        // End with a fresh bucket after the complete drain.
+        ++$now;
+        $log->append($now, 1);
+        $events[$now] = 1;
+        $used = 1;
+        $verify();
     }
 
     public static function budgetAfterBulkExpiry(): void
