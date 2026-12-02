@@ -13,12 +13,16 @@ final class ExpiryIndex
     private array $deadlines = [];
     /** @var array<string, int> */
     private array $positions = [];
+    private int $peakSize = 0;
 
     public function set(string $key, int $deadline): void
     {
         $position = $this->positions[$key] ?? null;
         if ($position === null) {
             $position = count($this->keys);
+            if ($position >= $this->peakSize) {
+                $this->peakSize = $position + 1;
+            }
             $this->positions[$key] = $position;
             $this->keys[] = $key;
             $this->deadlines[] = $deadline;
@@ -50,6 +54,7 @@ final class ExpiryIndex
             $this->keys = [];
             $this->deadlines = [];
             $this->positions = [];
+            $this->peakSize = 0;
             return;
         }
         $old = $this->deadlines[$position];
@@ -71,6 +76,21 @@ final class ExpiryIndex
         } elseif ($deadline > $old) {
             $this->down($position, $moved, $deadline);
         }
+    }
+
+    /** Compact sparsely populated tables during explicit backend maintenance. */
+    public function compactIfSparse(): void
+    {
+        $size = count($this->keys);
+        if ($this->peakSize < 1024 || $size > intdiv($this->peakSize, 4)) {
+            return;
+        }
+        // Rebuild all three tables without changing heap positions or keys.
+        // Retain original numeric and string keys, including numeric strings.
+        $this->keys = array_slice($this->keys, 0, null, true);
+        $this->deadlines = array_slice($this->deadlines, 0, null, true);
+        $this->positions = array_slice($this->positions, 0, null, true);
+        $this->peakSize = $size;
     }
 
     public function expiredKey(int $now): ?string

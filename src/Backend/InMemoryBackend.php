@@ -21,6 +21,7 @@ final class InMemoryBackend implements RateLimitBackendInterface, AtomicMultiBuc
 {
     /** @var array<string, Record> */
     private array $records = [];
+    private int $peakRecords = 0;
     private readonly ExpiryIndex $expiry;
     private readonly ExpiryIndex $logExpiry;
     private readonly ExpiryIndex $logEntryExpiry;
@@ -86,6 +87,8 @@ final class InMemoryBackend implements RateLimitBackendInterface, AtomicMultiBuc
     /**
      * Reclaim at most $maxBuckets fully expired buckets in earliest-deadline order.
      * Returns the number removed; uses one clock sample and never changes active quota.
+     * Also compacts sparse storage tables when their occupancy warrants it.
+     * This is maintenance work, not a strict CPU-time budget.
      *
      * @throws \InvalidArgumentException for an invalid cleanup bound.
      * @throws BackendFailureException for a failed clock observation or overlapping operation.
@@ -103,10 +106,23 @@ final class InMemoryBackend implements RateLimitBackendInterface, AtomicMultiBuc
                 $this->forget($expired);
                 ++$removed;
             }
+            $this->compactSparseStorage();
             return $removed;
         } finally {
             $this->busy = false;
         }
+    }
+
+    private function compactSparseStorage(): void
+    {
+        $size = count($this->records);
+        if ($this->peakRecords >= 1024 && $size <= intdiv($this->peakRecords, 4)) {
+            $this->records = array_slice($this->records, 0, null, true);
+            $this->peakRecords = $size;
+        }
+        $this->expiry->compactIfSparse();
+        $this->logExpiry->compactIfSparse();
+        $this->logEntryExpiry->compactIfSparse();
     }
 
     private function enter(): void
@@ -194,6 +210,7 @@ final class InMemoryBackend implements RateLimitBackendInterface, AtomicMultiBuc
         if (count($this->records) === 1) {
             // Release the backing table when the final bucket is removed.
             $this->records = [];
+            $this->peakRecords = 0;
         } else {
             unset($this->records[$digest]);
         }
@@ -426,6 +443,9 @@ final class InMemoryBackend implements RateLimitBackendInterface, AtomicMultiBuc
             $this->expiry->set($digest, $next->expiresAt);
         }
         $this->records[$digest] = $next;
+        if ($previous === null && count($this->records) > $this->peakRecords) {
+            $this->peakRecords = count($this->records);
+        }
     }
 
     /**

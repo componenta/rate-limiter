@@ -24,6 +24,7 @@
         "test:standalone": "@php tests/run.php",
         "test:memory": [
             "@php tools/check-store-memory.php",
+            "@php tools/check-sparse-memory.php",
             "@php tools/check-default-budget.php"
         ],
         "analyse": "phpstan analyse --no-progress",

@@ -65,7 +65,72 @@ final class ExpiryIndexScenarios
             ++$count;
         }
         self::same($index->expiredKey(PHP_INT_MAX), null);
-        return $count + 1 + self::structuralOracle();
+        return $count + 1 + self::structuralOracle() + self::sparseCompaction();
+    }
+
+    /** Exercise actual compaction and regrowth, preserving ties and key identity. */
+    public static function sparseCompaction(): int
+    {
+        $index = new ExpiryIndex();
+        $random = new Randomizer(new Mt19937(631208));
+        $properties = array_map(static fn (string $name): \ReflectionProperty => new \ReflectionProperty(ExpiryIndex::class, $name),
+            ['keys', 'deadlines', 'positions']);
+        $count = 0;
+        $keys = [];
+        for ($i = 0; $i < 4096; ++$i) {
+            $keys[] = match ($i % 3) {
+                0 => (string) $i,
+                1 => '0' . $i,
+                default => 'key-' . $i,
+            };
+        }
+
+        for ($cycle = 0; $cycle < 2; ++$cycle) {
+            $oracle = [];
+            foreach ($keys as $key) {
+                $deadline = $random->getInt(1, 200);
+                $index->set($key, $deadline);
+                $oracle[$key] = $deadline;
+            }
+            $order = $random->shuffleArray($keys);
+            foreach (array_slice($order, 0, 3072) as $key) {
+                $index->remove($key);
+                unset($oracle[$key]);
+            }
+            $before = array_map(static fn (\ReflectionProperty $p): mixed => $p->getValue($index), $properties);
+            $index->compactIfSparse();
+            $after = array_map(static fn (\ReflectionProperty $p): mixed => $p->getValue($index), $properties);
+            self::same($after, $before);
+            ++$count;
+            unset($before, $after);
+
+            // Update arbitrary survivors after the backing tables have
+            // moved, then drain by deadline, not by their insertion order.
+            foreach (array_slice($order, 3072, 1024) as $key) {
+                $deadline = $random->getInt(0, 200);
+                $index->set($key, $deadline);
+                $oracle[$key] = $deadline;
+            }
+            while ($oracle !== []) {
+                $minimum = min($oracle);
+                self::same($index->expiredKey($minimum - 1), null);
+                $key = $index->expiredKey($minimum);
+                self::same($key === null ? null : ($oracle[$key] ?? null), $minimum);
+                $count += 2;
+                if ($key === null) {
+                    throw new RuntimeException('Missing compacted expiry key.');
+                }
+                $index->remove($key);
+                unset($oracle[$key]);
+                if (count($oracle) === 256) {
+                    $index->compactIfSparse();
+                }
+            }
+            $index->compactIfSparse();
+            self::same($index->expiredKey(PHP_INT_MAX), null);
+            ++$count;
+        }
+        return $count;
     }
 
     /**
