@@ -46,6 +46,7 @@ final class ClockScenarios
         self::$checks = 0;
         self::instants();
         self::negativeInstants();
+        self::resetLookup();
         self::overlap();
         self::atomicOverlap();
         return self::$checks;
@@ -136,6 +137,50 @@ final class ClockScenarios
             $clock->ms = 2;
             self::same($limiter->consume('x')->accepted, true);
         }
+    }
+
+    /** Every reset observes time once, including absence, mismatch and expiry. */
+    private static function resetLookup(): void
+    {
+        $clock = new TestClock();
+        $backend = new InMemoryBackend($clock, 1, 2, 1);
+        $old = new RateLimiter('reset-lookup', new SlidingWindowLogPolicy(2, 2), $backend);
+        $changed = new RateLimiter('reset-lookup', new FixedWindowPolicy(1, 10), $backend);
+        $other = new RateLimiter('reset-lookup-other', new SlidingWindowLogPolicy(1, 2), $backend);
+
+        $calls = $clock->calls;
+        $old->reset('absent');
+        self::same($clock->calls, $calls + 1);
+        self::same($old->consume('x')->accepted, true);
+
+        $calls = $clock->calls;
+        self::throws(\Componenta\RateLimiter\Exception\PolicyMismatchException::class, fn () => $changed->reset('x'));
+        self::same($clock->calls, $calls + 1);
+        self::same($old->inspect('x')->remaining, 1);
+
+        $calls = $clock->calls;
+        $old->reset('x');
+        self::same($clock->calls, $calls + 1);
+        // Both the key and journal-entry budgets must have been released.
+        self::same($other->consume('y')->accepted, true);
+        $other->reset('y');
+        self::same($old->consume('x')->accepted, true);
+
+        $clock->ms = 2;
+        $calls = $clock->calls;
+        // A logically expired record no longer owns the policy identity.
+        $changed->reset('x');
+        self::same($clock->calls, $calls + 1);
+        self::same($other->consume('y')->accepted, true);
+        $other->reset('y');
+        self::same($changed->consume('x')->accepted, true);
+
+        $clock->ms = 1;
+        $calls = $clock->calls;
+        self::throws(ClockRegressionException::class, fn () => $changed->reset('x'));
+        self::same($clock->calls, $calls + 1);
+        $clock->ms = 2;
+        self::same($changed->inspect('x')->remaining, 0);
     }
 
     private static function overlap(): void

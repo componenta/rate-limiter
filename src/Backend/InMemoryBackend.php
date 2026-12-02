@@ -77,8 +77,11 @@ final class InMemoryBackend implements RateLimitBackendInterface, AtomicMultiBuc
     {
         $this->enter();
         try {
-            $this->prepare($key, $policy);
-            $this->forget($key->digest);
+            $now = $this->time($this->horizon($policy));
+            $digest = $key->digest;
+            if ($this->activeRecord($digest, $policy->fingerprint, $now) !== null) {
+                $this->forget($digest);
+            }
         } finally {
             $this->busy = false;
         }
@@ -146,27 +149,21 @@ final class InMemoryBackend implements RateLimitBackendInterface, AtomicMultiBuc
         };
     }
 
-    /** @return array{int, string, ?Record} */
-    private function prepare(BucketKey $key, FixedWindowPolicy|SlidingWindowCounterPolicy|SlidingWindowLogPolicy|TokenBucketPolicy|GcraPolicy $policy): array
+    /** Lookup at an already validated authoritative observation. */
+    private function activeRecord(string $digest, string $fingerprint, int $now): ?Record
     {
-        return $this->prepareAt($key, $policy, $this->time($this->horizon($policy)));
-    }
-
-    /** @return array{int, string, ?Record} */
-    private function prepareAt(BucketKey $key, FixedWindowPolicy|SlidingWindowCounterPolicy|SlidingWindowLogPolicy|TokenBucketPolicy|GcraPolicy $policy, int $now): array
-    {
-        $fingerprint = $policy->fingerprint;
-        $record = $this->records[$key->digest] ?? null;
+        $record = $this->records[$digest] ?? null;
         if ($record !== null) {
             $record->assertTemporalBounds($now);
             if ($record->expiresAt <= $now) {
-                $this->forget($key->digest);
-                $record = null;
-            } elseif ($record->fingerprint !== $fingerprint) {
+                $this->forget($digest);
+                return null;
+            }
+            if ($record->fingerprint !== $fingerprint) {
                 throw new PolicyMismatchException('Active bucket uses another policy.');
             }
         }
-        return [$now, $fingerprint, $record];
+        return $record;
     }
 
     private function time(int $horizon): int
@@ -384,7 +381,8 @@ final class InMemoryBackend implements RateLimitBackendInterface, AtomicMultiBuc
                 $policy = $charge->policy;
                 $cost = $charge->cost;
                 $digest = $charge->key->digest;
-                [, $fingerprint, $record] = $this->prepareAt($charge->key, $policy, $now);
+                $fingerprint = $policy->fingerprint;
+                $record = $this->activeRecord($digest, $fingerprint, $now);
                 $prepareDebit = $retry === 0;
                 $addsEntry = $policy instanceof SlidingWindowLogPolicy
                     && $this->prepareLog($digest, $policy, $record, $now, $prepareDebit ? $cost : 0);
@@ -469,17 +467,20 @@ final class InMemoryBackend implements RateLimitBackendInterface, AtomicMultiBuc
     {
         $this->enter();
         try {
-            [$now, $fingerprint, $record] = $this->prepare($key, $policy);
+            $now = $this->time($this->horizon($policy));
+            $fingerprint = $policy->fingerprint;
+            $digest = $key->digest;
+            $record = $this->activeRecord($digest, $fingerprint, $now);
             if ($record === null && $cost > 0) {
                 $this->ensureSpace($now);
             }
-            $addsEntry = $policy instanceof SlidingWindowLogPolicy && $this->prepareLog($key->digest, $policy, $record, $now, $cost);
+            $addsEntry = $policy instanceof SlidingWindowLogPolicy && $this->prepareLog($digest, $policy, $record, $now, $cost);
             if ($addsEntry) {
                 $this->ensureLogSpace($now);
             }
             [$snapshot, $retry, $next] = Transitions::evaluate($policy, $record, $fingerprint, $now, $cost);
             if ($next !== null) {
-                $this->commitCharge($key->digest, $record, $next, $cost, $addsEntry);
+                $this->commitCharge($digest, $record, $next, $cost, $addsEntry);
             }
             return [$snapshot, $retry];
         } finally {

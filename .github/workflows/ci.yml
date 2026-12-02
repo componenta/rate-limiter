@@ -33,8 +33,8 @@ jobs:
         env:
           XDEBUG_MODE: 'off'
         run: |
-          git worktree add --detach "$RUNNER_TEMP/rl-before-log-guard" 5456115287cb506b66a799c09c550d11757ad35a
-          php tools/bench-composite.php "$RUNNER_TEMP/rl-before-log-guard"
+          git worktree add --detach "$RUNNER_TEMP/rl-before-lookup" fdcdde57dac6063ae34a40a5cf292e7e046c260d
+          php tools/bench-composite.php "$RUNNER_TEMP/rl-before-lookup"
   mutation:
     runs-on: ubuntu-latest
     steps:
