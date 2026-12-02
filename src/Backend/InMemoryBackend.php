@@ -331,7 +331,7 @@ final class InMemoryBackend implements RateLimitBackendInterface, AtomicMultiBuc
             throw new InvalidStoredStateException('Active sliding-window record has inconsistent quota or deadline.');
         }
         $first = $log->validatedFirstTimestamp(
-            $record->observedAt, $window, $policy?->capacity ?? Limits::MAX,
+            $record->observedAt, $window, $policy->capacity ?? Limits::MAX,
         );
         $cutoff = $now - $window;
         if ($first > $cutoff) {
