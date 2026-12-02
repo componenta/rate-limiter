@@ -254,6 +254,24 @@ final class IndexIntegrityScenarios
             self::same($entries->getValue($backend), $count);
             self::same($backend->inspect($b, $fixed)->remaining, 3);
         }
+        // A nonempty journal can have a matching tail yet describe a
+        // future observation. The tail check alone cannot reject it.
+        $journal = new WindowLog();
+        $journal->append(26, 1);
+        $damaged = $original;
+        $damaged[$a->digest] = new Record($record->fingerprint, 26, 36, $journal);
+        $records->setValue($backend, $damaged);
+        self::failsClosed(fn () => $backend->inspect($a, $policy));
+        self::failsClosed(fn () => $backend->consume($a, $policy, 1));
+        self::failsClosed(fn () => $backend->consumeMany(new RateLimitBatch(
+            new RateLimitCharge($b, $fixed),
+            new RateLimitCharge($a, $policy),
+        )));
+        self::same($journal->used(), 1);
+        self::same($journal->entryCount(), 1);
+        self::same($entries->getValue($backend), $count);
+        self::same($backend->inspect($b, $fixed)->remaining, 3);
+
         // Restore the original valid record; a rejected operation must not
         // have altered its quota or kept the backend reentrancy latch set.
         $records->setValue($backend, $original);

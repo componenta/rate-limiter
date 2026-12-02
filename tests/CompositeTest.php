@@ -16,3 +16,5 @@ it('rejects invalid serialized batch and composite result objects', fn () => Com
 it('evaluates every policy after early, middle and late atomic denials without spending quota', fn () => CompositeScenarios::denialPositions());
 
 it('preserves planned entry counts and unchanged or extended expiry deadlines on commit', fn () => CompositeScenarios::committedDeadlines());
+
+it('rejects constructor-bypassed invalid charges before observing time or spending any quota', fn () => CompositeScenarios::defensiveAdmission());

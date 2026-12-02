@@ -603,6 +603,50 @@ final class CompositeScenarios
         }
     }
 
+    /** Exercise the backend's defensive validation independently of the VO constructor. */
+    public static function defensiveAdmission(): void
+    {
+        $clock = new TestClock();
+        $backend = new InMemoryBackend($clock, 4, 8, 8);
+        $fixed = new FixedWindowPolicy(4, 100);
+        $eligible = RateLimitCharge::from('defensive-admission', 'eligible', $fixed);
+        $denied = RateLimitCharge::from('defensive-admission', 'denied', new FixedWindowPolicy(1, 100));
+        self::same($backend->consume($eligible->key, $eligible->policy, 1)->accepted, true);
+        self::same($backend->consume($denied->key, $denied->policy, 1)->accepted, true);
+        $key = BucketKey::from('defensive-admission', 'forged');
+        $class = new \ReflectionClass(RateLimitCharge::class);
+        $properties = [];
+        foreach (['key', 'policy', 'cost'] as $name) {
+            $properties[$name] = $class->getProperty($name);
+        }
+        foreach ([
+            $fixed, new SlidingWindowLogPolicy(4, 100), new SlidingWindowCounterPolicy(4, 50),
+            new TokenBucketPolicy(4, 1, 25), new GcraPolicy(4, 1, 25),
+        ] as $policy) {
+            foreach ([PHP_INT_MIN, -1, 0, 5, PHP_INT_MAX] as $cost) {
+                // Reflection deliberately bypasses constructor validation.
+                // This is a fault-injection test, not a supported creation API.
+                $forged = $class->newInstanceWithoutConstructor();
+                $properties['key']->setValue($forged, $key);
+                $properties['policy']->setValue($forged, $policy);
+                $properties['cost']->setValue($forged, $cost);
+                $calls = $clock->calls;
+                foreach ([
+                    [$forged, $eligible, $denied],
+                    [$eligible, $forged, $denied],
+                    [$eligible, $denied, $forged],
+                ] as $charges) {
+                    self::throws(InvalidArgumentException::class, fn () => $backend->consumeMany(new RateLimitBatch(...$charges)));
+                    self::same($clock->calls, $calls);
+                }
+                self::same(self::snapshot($backend->inspect($eligible->key, $eligible->policy)), [4, 3, 100]);
+                self::same(self::snapshot($backend->inspect($denied->key, $denied->policy)), [1, 0, 100]);
+                self::same(self::snapshot($backend->inspect($key, $policy)), [4, 4, 0]);
+            }
+        }
+        self::same($backend->consumeMany(new RateLimitBatch($eligible))->accepted, true);
+    }
+
     public static function run(): int
     {
         self::$checks = 0;
@@ -616,6 +660,7 @@ final class CompositeScenarios
         self::model();
         self::valuesAndDelegation();
         self::serialization();
+        self::defensiveAdmission();
         return self::$checks;
     }
 }
