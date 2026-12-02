@@ -30,6 +30,7 @@ final class WindowLogScenarios
         self::$checks = 0;
         self::bulkExpiry();
         self::expiryBoundaries();
+        self::weightedPrefixOracle();
         self::budgetAfterBulkExpiry();
         return self::$checks;
     }
@@ -133,6 +134,61 @@ final class WindowLogScenarios
                     self::same($log->used(), 0);
                     self::same($log->entryCount(), 0);
                     self::same($log->needsEntry($now + 1), true);
+                }
+            }
+        }
+    }
+
+    public static function weightedPrefixOracle(): void
+    {
+        $random = new \Random\Randomizer(new \Random\Engine\Mt19937(4361107));
+        $maximum = 4503599627370495;
+        foreach ([2, 64, 129, 257] as $window) {
+            $log = new WindowLog();
+            $events = [];
+            $now = $used = 0;
+            for ($step = 0; $step < 600; ++$step) {
+                // Short gaps, same-tick merges and periodic full expiration.
+                $now += $step % 79 === 0 ? $window + 1 : $random->getInt(0, 3);
+                $cutoff = $now - $window;
+                $log->expire($cutoff);
+                foreach ($events as $time => $cost) {
+                    if ($time > $cutoff) {
+                        break;
+                    }
+                    $used -= $cost;
+                    unset($events[$time]);
+                }
+                // Large varying weights cause modular prefix wraparound
+                // without ever exceeding the supported active quota.
+                if ($step % 5 !== 0 && $used < $maximum) {
+                    $weight = min(intdiv($maximum, $random->getInt(3, 100)), $maximum - $used);
+                    $log->append($now, $weight);
+                    $events[$now] = ($events[$now] ?? 0) + $weight;
+                    $used += $weight;
+                }
+                self::same($log->used(), $used);
+                self::same($log->entryCount(), count($events));
+                self::same($log->needsEntry($now), !isset($events[$now]));
+                if ($events === []) {
+                    continue;
+                }
+                $first = array_key_first($events);
+                self::same($log->firstTimestamp(), $first);
+                // Fast paths and exact edges of intermediate prefixes.
+                $deficits = [1, $events[$first], min($used, $events[$first] + 1), $used,
+                    $random->getInt(1, $used)];
+                foreach ($deficits as $deficit) {
+                    $sum = 0;
+                    $expected = null;
+                    foreach ($events as $time => $cost) {
+                        $sum += $cost;
+                        if ($sum >= $deficit) {
+                            $expected = $time + $window - $now;
+                            break;
+                        }
+                    }
+                    self::same($log->retryAfter($deficit, $now, $window), $expected);
                 }
             }
         }
