@@ -327,17 +327,12 @@ final class InMemoryBackend implements RateLimitBackendInterface, AtomicMultiBuc
         // validated the observation and expiry bounds. All checks below
         // are O(1), before any mutation of the journal or global budget.
         $window = $record->expiresAt - $record->observedAt;
-        $before = $log->entryCount();
-        $used = $log->used();
-        if ($before < 1 || $before > $window || $used < $before || $used > Limits::MAX
-            || $log->needsEntry($record->observedAt)
-            || ($policy !== null && ($window !== $policy->windowMilliseconds || $used > $policy->capacity))) {
+        if ($policy !== null && $window !== $policy->windowMilliseconds) {
             throw new InvalidStoredStateException('Active sliding-window record has inconsistent quota or deadline.');
         }
-        $first = $log->firstTimestamp();
-        if ($first < 0 || $first > $record->observedAt || $first <= $record->observedAt - $window) {
-            throw new InvalidStoredStateException('Invalid oldest sliding-window observation.');
-        }
+        $first = $log->validatedFirstTimestamp(
+            $record->observedAt, $window, $policy?->capacity ?? Limits::MAX,
+        );
         $cutoff = $now - $window;
         if ($first > $cutoff) {
             if ($policy === null) {
@@ -346,6 +341,7 @@ final class InMemoryBackend implements RateLimitBackendInterface, AtomicMultiBuc
             return $log;
         }
 
+        $before = $log->entryCount();
         $log->expire($cutoff);
         $removed = $before - $log->entryCount();
         if ($removed > 0) {

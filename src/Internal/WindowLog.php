@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Componenta\RateLimiter\Internal;
 
+use Componenta\RateLimiter\Exception\InvalidStoredStateException;
+
 /** @internal Indexed queue exclusively owned by the in-memory backend. */
 final class WindowLog
 {
@@ -61,6 +63,21 @@ final class WindowLog
                 ++$this->head;
             }
         }
+    }
+
+    /** Check the bounded journal metadata before pruning and return its oldest timestamp. */
+    public function validatedFirstTimestamp(int $observedAt, int $window, int $capacity): int
+    {
+        $count = $this->tail - $this->head;
+        if ($count < 1 || $count > $window || $this->used < $count || $this->used > Limits::MAX
+            || $this->used > $capacity || $this->timestamps[$this->tail - 1] !== $observedAt) {
+            throw new InvalidStoredStateException('Active sliding-window record has inconsistent quota or deadline.');
+        }
+        $first = $this->timestamps[$this->head];
+        if ($first < 0 || $first > $observedAt || $first <= $observedAt - $window) {
+            throw new InvalidStoredStateException('Invalid oldest sliding-window observation.');
+        }
+        return $first;
     }
 
     public function used(): int

@@ -467,6 +467,7 @@ final class IndexIntegrityScenarios
             [[120, 5]],
             [[119, 0], [120, 1]], // Fewer used units than distinct timestamps.
             [[-1, 1], [120, 1]],
+            [[121, 1], [120, 1]], // A malformed oldest timestamp after the tail.
             [[20, 1], [120, 1]], // Already expired at the last accepted observation.
             [[21, 1], [120, 4503599627370495]], // Beyond the exact credit ceiling.
         ] as $pairs) {
