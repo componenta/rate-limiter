@@ -46,6 +46,8 @@ final class ResourceBudgetScenarios
         self::reclamation();
         self::cleanup();
         self::sparseMaintenance();
+        self::smallPeakBoundary();
+        self::physicalRecordCompaction();
         return self::$checks;
     }
 
@@ -196,6 +198,95 @@ final class ResourceBudgetScenarios
         self::same($fixed->consume('0')->accepted, true);
         self::same($log->consume('0')->accepted, true);
         self::same($peaks(), [2, 1, 1, 1]);
+    }
+
+    /** Both the record table and the heap must respect the minimum peak. */
+    public static function smallPeakBoundary(): void
+    {
+        foreach ([1023, 1024, 1025] as $peak) {
+            $clock = new TestClock();
+            $backend = new InMemoryBackend($clock, 1025, 1);
+            $limiter = new RateLimiter('small-peak', new FixedWindowPolicy(1, 100), $backend);
+            $recordPeak = new \ReflectionProperty(InMemoryBackend::class, 'peakRecords');
+            $heapPeak = new \ReflectionProperty(\Componenta\RateLimiter\Internal\ExpiryIndex::class, 'peakSize');
+            $heap = new \ReflectionProperty(InMemoryBackend::class, 'expiry')->getValue($backend);
+
+            for ($i = 0; $i < $peak; ++$i) {
+                if (!$limiter->consume((string) $i)->accepted) {
+                    throw new RuntimeException('Unexpected seed denial.');
+                }
+            }
+            $survivors = intdiv($peak, 4);
+            for ($i = 0; $i < $peak - $survivors; ++$i) {
+                $limiter->reset((string) $i);
+            }
+            self::same($recordPeak->getValue($backend), $peak);
+            self::same($heapPeak->getValue($heap), $peak);
+            self::same($backend->pruneExpired(1), 0);
+            $expected = $peak < 1024 ? $peak : $survivors;
+            self::same($recordPeak->getValue($backend), $expected);
+            self::same($heapPeak->getValue($heap), $expected);
+            $snapshot = $limiter->inspect((string) ($peak - 1));
+            self::same([$snapshot->remaining, $snapshot->resetAfterMilliseconds], [0, 100]);
+
+            $clock->ms = 100;
+            self::same($backend->pruneExpired($peak), $survivors);
+            self::same($recordPeak->getValue($backend), 0);
+            self::same($heapPeak->getValue($heap), 0);
+        }
+    }
+
+    /**
+     * Compare with a separately warmed backend that was populated only
+     * with the same survivors. Checking just the contents or peak counters
+     * cannot detect a missing physical rebuild of the record hash table.
+     */
+    public static function physicalRecordCompaction(): void
+    {
+        $measure = static function (bool $grow): array {
+            $clock = new TestClock();
+            $backend = new InMemoryBackend($clock, 16_384, 1);
+            $limiter = new RateLimiter('physical-records', new FixedWindowPolicy(1, 100), $backend);
+            gc_collect_cycles();
+            $baseline = memory_get_usage(false);
+            for ($i = $grow ? 0 : 16_256; $i < 16_384; ++$i) {
+                if (!$limiter->consume((string) $i)->accepted) {
+                    throw new RuntimeException('Unexpected record admission failure.');
+                }
+            }
+            if ($grow) {
+                for ($i = 0; $i < 16_256; ++$i) {
+                    $limiter->reset((string) $i);
+                }
+            }
+            $before = memory_get_usage(false) - $baseline;
+            $removed = $backend->pruneExpired(1);
+            $retained = memory_get_usage(false) - $baseline;
+
+            // Reclaiming memory by accidentally deleting the survivors must
+            // not pass. Verify the entire live suffix and its actual expiry.
+            $valid = $removed === 0;
+            foreach (range(16_256, 16_383) as $i) {
+                $snapshot = $limiter->inspect((string) $i);
+                $valid = $valid && $snapshot->remaining === 0 && $snapshot->resetAfterMilliseconds === 100;
+            }
+            $clock->ms = 100;
+            $valid = $valid && $backend->pruneExpired(16_384) === 128
+                && $backend->pruneExpired(1) === 0;
+            return [$before, $retained, $valid];
+        };
+        // Load both paths before measuring; no retained array references.
+        $measure(true);
+        $measure(false);
+        [$before, $retained, $valid] = $measure(true);
+        [, $fresh, $freshValid] = $measure(false);
+        self::same($valid && $freshValid, true);
+        self::same($fresh > 0, true);
+        self::same($before > $fresh + 256 * 1024, true);
+        // A relative allowance plus a generous fixed floor accommodates
+        // PHP instrumentation and allocation variation, but cannot hide
+        // the retained hash table of the 16,384-record fixture.
+        self::same($retained <= $fresh + max(128 * 1024, intdiv($fresh, 2)), true);
     }
 
     public static function cleanup(): void
