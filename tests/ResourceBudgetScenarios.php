@@ -45,6 +45,7 @@ final class ResourceBudgetScenarios
         self::budget();
         self::reclamation();
         self::cleanup();
+        self::sparseMaintenance();
         return self::$checks;
     }
 
@@ -131,6 +132,70 @@ final class ResourceBudgetScenarios
         self::same($backend->pruneExpired(2), 1);
         self::same($backend->pruneExpired(2), 0);
         self::same($limiter->inspect('b')->remaining, 2);
+    }
+
+    /** Compaction is explicit maintenance, with independent occupancy thresholds. */
+    public static function sparseMaintenance(): void
+    {
+        $clock = new TestClock();
+        $backend = new InMemoryBackend($clock, 2048, 1, 1024);
+        $fixed = new RateLimiter('sparse-fixed', new FixedWindowPolicy(1, 100), $backend);
+        $log = new RateLimiter('sparse-log', new SlidingWindowLogPolicy(1, 100), $backend);
+        $recordPeak = new \ReflectionProperty(InMemoryBackend::class, 'peakRecords');
+        $heapPeak = new \ReflectionProperty(\Componenta\RateLimiter\Internal\ExpiryIndex::class, 'peakSize');
+        $heaps = array_map(
+            static fn (string $name): mixed => (new \ReflectionProperty(InMemoryBackend::class, $name))->getValue($backend),
+            ['expiry', 'logExpiry', 'logEntryExpiry'],
+        );
+        $peaks = static fn (): array => [$recordPeak->getValue($backend), ...array_map($heapPeak->getValue(...), $heaps)];
+
+        for ($i = 0; $i < 1024; ++$i) {
+            self::same($fixed->consume((string) $i)->accepted, true);
+            self::same($log->consume((string) $i)->accepted, true);
+        }
+        self::same($peaks(), [2048, 1024, 1024, 1024]);
+
+        for ($i = 0; $i < 768; ++$i) {
+            $fixed->reset((string) $i);
+            if ($i < 767) {
+                $log->reset((string) $i);
+            }
+        }
+        // No rebuilding on ordinary reset. The record table and both
+        // log heaps are one entry above their respective quarter thresholds.
+        self::same($peaks(), [2048, 1024, 1024, 1024]);
+        $calls = $clock->calls;
+        self::same($backend->pruneExpired(1), 0);
+        self::same($clock->calls, $calls + 1);
+        self::same($peaks(), [2048, 256, 1024, 1024]);
+
+        $log->reset('767');
+        self::same($peaks(), [2048, 256, 1024, 1024]);
+        self::same($backend->pruneExpired(1), 0);
+        self::same($peaks(), [512, 256, 256, 256]);
+        self::same($backend->pruneExpired(1), 0);
+        self::same($peaks(), [512, 256, 256, 256]);
+
+        // Active debits and recovery deadlines survive the rebuild, with
+        // no duplicate entry creation or early recovery.
+        $clock->ms = 1;
+        for ($i = 768; $i < 1024; ++$i) {
+            foreach ([$fixed, $log] as $limiter) {
+                $snapshot = $limiter->inspect((string) $i);
+                self::same([$snapshot->remaining, $snapshot->resetAfterMilliseconds], [0, 99]);
+                $result = $limiter->consume((string) $i);
+                self::same([$result->accepted, $result->retryAfterMilliseconds], [false, 99]);
+            }
+        }
+        $clock->ms = 100;
+        for ($i = 0; $i < 4; ++$i) {
+            self::same($backend->pruneExpired(128), 128);
+        }
+        self::same($backend->pruneExpired(1), 0);
+        self::same($peaks(), [0, 0, 0, 0]);
+        self::same($fixed->consume('0')->accepted, true);
+        self::same($log->consume('0')->accepted, true);
+        self::same($peaks(), [2, 1, 1, 1]);
     }
 
     public static function cleanup(): void
