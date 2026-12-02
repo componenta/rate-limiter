@@ -105,6 +105,72 @@ final class CompositeScenarios
         self::same($backend->inspect($ip->key, $ip->policy)->remaining, 3);
     }
 
+    public static function denialPositions(): void
+    {
+        $clock = new TestClock();
+        $backend = new InMemoryBackend($clock, 32, 16, 64);
+        $limiter = new CompositeRateLimiter($backend);
+        $policies = [
+            new FixedWindowPolicy(12, 16),
+            new SlidingWindowLogPolicy(12, 16),
+            new SlidingWindowCounterPolicy(12, 8),
+            new TokenBucketPolicy(12, 3, 5),
+            new GcraPolicy(12, 3, 5),
+        ];
+        $eligible = [];
+        foreach ($policies as $i => $policy) {
+            $live = RateLimitCharge::from('denial-position', 'live-' . $i, $policy, 2);
+            $fresh = RateLimitCharge::from('denial-position', 'fresh-' . $i, $policy, 3);
+            // Each policy has a live partially charged bucket and an absent
+            // bucket. At time 17 the log has an expired prefix, the counter
+            // has rolled over, and continuous quotas have fractional credit.
+            $eligible[] = $live;
+            $eligible[] = $fresh;
+        }
+        $early = RateLimitCharge::from('denial-position', 'early', new FixedWindowPolicy(1, 25));
+        $late = RateLimitCharge::from('denial-position', 'late', new FixedWindowPolicy(1, 40));
+        $clock->ms = 0;
+        // Seed just the log at time zero to exercise partial expiry.
+        self::same($backend->consume($eligible[2]->key, $eligible[2]->policy, 2)->accepted, true);
+        $clock->ms = 10;
+        foreach ([0, 2, 4] as $i) {
+            self::same($backend->consume($eligible[$i]->key, $eligible[$i]->policy, 2)->accepted, true);
+        }
+        $clock->ms = 15;
+        foreach ([6, 8] as $i) {
+            self::same($backend->consume($eligible[$i]->key, $eligible[$i]->policy, 6)->accepted, true);
+        }
+        self::same($backend->consume($early->key, $early->policy, 1)->accepted, true);
+        self::same($backend->consume($late->key, $late->policy, 1)->accepted, true);
+        $clock->ms = 17;
+
+        // Exercise eligible and denying members on both sides of the first
+        // denial, and ensure the later, longer denial is not skipped.
+        foreach ([
+            [$early, ...$eligible, $late],
+            [...array_slice($eligible, 0, 5), $early, ...array_slice($eligible, 5), $late],
+            [...$eligible, $early, $late],
+            [$late, ...array_reverse($eligible), $early],
+        ] as $charges) {
+            $expected = array_map(fn (RateLimitCharge $charge): array => self::snapshot($backend->inspect($charge->key, $charge->policy)), $charges);
+            $calls = $clock->calls;
+            self::same(self::result($limiter->consume(...$charges)), [false, $expected, 38]);
+            self::same($clock->calls, $calls + 1);
+            foreach ($charges as $i => $charge) {
+                self::same(self::snapshot($backend->inspect($charge->key, $charge->policy)), $expected[$i]);
+            }
+        }
+        $wrong = new RateLimitCharge($eligible[0]->key, new FixedWindowPolicy(13, 16));
+        self::throws(PolicyMismatchException::class, fn () => $limiter->consume($early, $eligible[1], $wrong));
+        self::same($backend->inspect($eligible[1]->key, $eligible[1]->policy)->remaining, 12);
+        // All eligible members must still commit exactly once afterwards.
+        $result = $limiter->consume(...$eligible);
+        self::same($result->accepted, true);
+        foreach ($eligible as $i => $charge) {
+            self::same(self::snapshot($backend->inspect($charge->key, $charge->policy)), self::snapshot($result->snapshots[$i]));
+        }
+    }
+
     public static function capacity(): void
     {
         $clock = new TestClock();
@@ -497,6 +563,7 @@ final class CompositeScenarios
     {
         self::$checks = 0;
         self::atomicDecisions();
+        self::denialPositions();
         self::capacity();
         self::batchBoundaries();
         self::drainAndRefill();

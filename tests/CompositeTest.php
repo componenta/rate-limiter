@@ -12,3 +12,5 @@ it('rejects overlapping atomic operations', fn () => CompositeScenarios::reentra
 it('matches the deterministic atomic operation model', fn () => CompositeScenarios::model());
 it('validates and delegates atomic batch values and exceptions', fn () => CompositeScenarios::valuesAndDelegation());
 it('rejects invalid serialized batch and composite result objects', fn () => CompositeScenarios::serialization());
+
+it('evaluates every policy after early, middle and late atomic denials without spending quota', fn () => CompositeScenarios::denialPositions());

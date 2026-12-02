@@ -348,9 +348,10 @@ final class InMemoryBackend implements RateLimitBackendInterface, AtomicMultiBuc
                 $cost = $charge->cost;
                 $digest = $charge->key->digest;
                 [, $fingerprint, $record] = $this->prepareAt($charge->key, $policy, $now);
+                $prepareDebit = $retry === 0;
                 $addsEntry = $policy instanceof SlidingWindowLogPolicy
-                    && $this->prepareLog($digest, $policy, $record, $now, $cost);
-                [$snapshot, $delay, $next] = Transitions::evaluate($policy, $record, $fingerprint, $now, $cost);
+                    && $this->prepareLog($digest, $policy, $record, $now, $prepareDebit ? $cost : 0);
+                [$snapshot, $delay, $next] = Transitions::evaluate($policy, $record, $fingerprint, $now, $cost, $prepareDebit);
                 $snapshots[] = $snapshot;
                 $retry = max($retry, $delay);
                 if ($next === null) {
@@ -366,10 +367,18 @@ final class InMemoryBackend implements RateLimitBackendInterface, AtomicMultiBuc
             }
 
             if ($retry > 0) {
-                // Only a denied batch needs the pre-debit view of buckets that
-                // would otherwise have accepted. No live state has been debited.
+                // Earlier eligible charges have post-debit snapshots. Every
+                // supported policy decreases whole remaining quota by exactly
+                // the integer cost, and its active record's deadline is the
+                // full-recovery instant. Recover the pre-debit view without
+                // reevaluating a transition or allocating a journal/record.
                 foreach ($plans as $index => [$charge, $record, $next]) {
-                    $snapshots[$index] = Transitions::evaluate($charge->policy, $record, $next->fingerprint, $now, 0)[0];
+                    $snapshot = $snapshots[$index];
+                    $snapshots[$index] = new RateLimitSnapshot(
+                        $snapshot->limit,
+                        $snapshot->remaining + $charge->cost,
+                        $record === null ? 0 : $record->expiresAt - $now,
+                    );
                 }
                 return new CompositeRateLimitResult(false, $snapshots, $retry);
             }

@@ -21,16 +21,20 @@ final class CompositeRateLimiterBench
     /** @var non-empty-list<RateLimitCharge> */
     private array $charges;
 
-    /** @return iterable<string, array{size: int, denied: bool}> */
+    /** @return iterable<string, array{size: int, denied: bool, denyAt: int}> */
     public function provideBatches(): iterable
     {
         foreach ([1, 8, 32, 128] as $size) {
-            yield 'accepted-' . $size => ['size' => $size, 'denied' => false];
-            yield 'denied-' . $size => ['size' => $size, 'denied' => true];
+            yield 'accepted-' . $size => ['size' => $size, 'denied' => false, 'denyAt' => -1];
+            yield 'denied-' . $size => ['size' => $size, 'denied' => true, 'denyAt' => $size - 1];
+            if ($size > 1) {
+                yield 'denied-first-' . $size => ['size' => $size, 'denied' => true, 'denyAt' => 0];
+                yield 'denied-middle-' . $size => ['size' => $size, 'denied' => true, 'denyAt' => intdiv($size, 2)];
+            }
         }
     }
 
-    /** @param array{size: int, denied: bool} $params */
+    /** @param array{size: int, denied: bool, denyAt: int} $params */
     public function setUp(array $params): void
     {
         $this->clock = new TestClock();
@@ -47,18 +51,18 @@ final class CompositeRateLimiterBench
             new GcraPolicy(20_000, 1000, 1000),
         ];
         for ($i = 0; $i < $params['size']; ++$i) {
-            $policy = $params['denied'] && $i === $params['size'] - 1
+            $policy = $params['denied'] && $i === $params['denyAt']
                 ? new FixedWindowPolicy(1, 1_000_000_000)
                 : $policies[$i % 5];
             $charge = RateLimitCharge::from('composite-bench', (string) $i, $policy);
             $this->charges[] = $charge;
-            if ($params['denied'] && $i === $params['size'] - 1) {
+            if ($params['denied'] && $i === $params['denyAt']) {
                 $backend->consume($charge->key, $policy, 1);
             }
         }
     }
 
-    /** @param array{size: int, denied: bool} $params */
+    /** @param array{size: int, denied: bool, denyAt: int} $params */
     #[Bench\ParamProviders('provideBatches')]
     public function benchConsume(array $params): void
     {
