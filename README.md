@@ -108,6 +108,7 @@ composer test:mutation   # Xdebug/PCOV required
 composer bench                      # single policies and accepted/denied batches (1–128 charges)
 php tools/bench-pressure.php  # standalone capacity/rolling-log hot paths
 php tools/bench-log-retry.php # weighted denial with a long active log
+php tools/bench-composite.php /path/to/baseline-checkout # paired accepted/denied batch comparison
 php tools/bench-expiry-index.php # direct heap insertion, refresh and removal
 php tools/bench-expiry-churn.php # staggered expiration at capacity
 php tools/bench-bulk-expiry.php # partial expiration of a large active log

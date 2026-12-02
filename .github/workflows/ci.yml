@@ -10,6 +10,8 @@ jobs:
         php: ['8.4', '8.5']
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ matrix.php }}
@@ -26,6 +28,13 @@ jobs:
         env:
           XDEBUG_MODE: 'off'
         run: composer bench
+      - name: Compare composite planning on the same runner
+        if: matrix.php == '8.4'
+        env:
+          XDEBUG_MODE: 'off'
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/rl-before-batch" 32b4a52cd057df877b562771f37ea8c902804d21
+          php tools/bench-composite.php "$RUNNER_TEMP/rl-before-batch"
   mutation:
     runs-on: ubuntu-latest
     steps:
