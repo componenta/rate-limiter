@@ -145,3 +145,126 @@ foreach (['reset', 'expiry'] as $mode) {
     }
     unset($backend, $clock, $key, $snapshot, $policy);
 }
+
+
+// Sustained turnover is different from a large fill followed by deletion:
+// live occupancy stays constant while PHP's backing hash tables encounter
+// many deleted slots and fresh keys. The maintenance path must not rebuild
+// a full table at every call, nor allow allocations to grow with rotations.
+$size = 8192;
+$rotations = 8 * $size;
+$index = new ExpiryIndex();
+$baseline = memory_get_usage(false);
+for ($i = 0; $i < $size; ++$i) {
+    $index->set('churn-' . $i, $i);
+}
+$full = memory_get_usage(false) - $baseline;
+$peak = $full;
+for ($i = 0; $i < $rotations; ++$i) {
+    $key = $index->expiredKey($i);
+    if ($key !== 'churn-' . $i) {
+        throw new RuntimeException('Unexpected expiry order during steady turnover.');
+    }
+    $index->remove($key);
+    $index->set('churn-' . ($size + $i), $size + $i);
+    if (($i + 1) % 256 === 0) {
+        $index->compactIfSparse();
+        $peak = max($peak, memory_get_usage(false) - $baseline);
+    }
+}
+// Allow allocator/hash-table growth, but not growth proportional to churn.
+// This measures sampled live allocations, not transient peak RSS.
+if ($peak > 2 * $full + 256 * 1024) {
+    throw new RuntimeException('Expiry index allocations grow excessively at fixed occupancy.');
+}
+printf("steady expiry index: %d live, %d rotations, full %d bytes, sampled peak %d bytes\n", $size, $rotations, $full, $peak);
+
+for ($i = $rotations; $i < $rotations + $size - $survivors; ++$i) {
+    $key = $index->expiredKey($i);
+    if ($key !== 'churn-' . $i) {
+        throw new RuntimeException('Unexpected expiry order after turnover.');
+    }
+    $index->remove($key);
+}
+$sparse = memory_get_usage(false) - $baseline;
+$index->compactIfSparse();
+$compacted = memory_get_usage(false) - $baseline;
+verifySparseMemory('expiry index after turnover', $full, $sparse, $compacted);
+for ($i = $rotations + $size - $survivors; $i < $rotations + $size; ++$i) {
+    $key = $index->expiredKey($i);
+    if ($key !== 'churn-' . $i) {
+        throw new RuntimeException('Compaction after turnover changed heap ordering.');
+    }
+    $index->remove($key);
+}
+if ($index->expiredKey(PHP_INT_MAX) !== null) {
+    throw new RuntimeException('Turnover index did not drain.');
+}
+unset($index, $key);
+
+// Four policies with the same exact recovery horizon, so each new bucket
+// under full key pressure must release exactly the previous expired bucket.
+$policies = [
+    new FixedWindowPolicy(1, $size),
+    new SlidingWindowLogPolicy(1, $size),
+    new TokenBucketPolicy(1, 1, $size),
+    new GcraPolicy(1, 1, $size),
+];
+$clock = new TestClock();
+$backend = new InMemoryBackend($clock, $size, 1, $size);
+$baseline = memory_get_usage(false);
+for ($i = 0; $i < $size; ++$i) {
+    $clock->ms = $i;
+    $result = $backend->consume(BucketKey::from('steady', (string) $i), $policies[$i % 4], 1);
+    if (!$result->accepted || $result->snapshot->resetAfterMilliseconds !== $size) {
+        throw new RuntimeException('Unexpected steady-state seed decision.');
+    }
+}
+unset($result);
+$full = memory_get_usage(false) - $baseline;
+$peak = $full;
+$rotations = 4 * $size;
+for ($i = $size; $i < $size + $rotations; ++$i) {
+    $clock->ms = $i;
+    $result = $backend->consume(BucketKey::from('steady', (string) $i), $policies[$i % 4], 1);
+    if (!$result->accepted || $result->snapshot->remaining !== 0
+        || $result->snapshot->resetAfterMilliseconds !== $size) {
+        throw new RuntimeException('Unexpected admission during steady turnover.');
+    }
+    if (($i + 1) % 256 === 0) {
+        $oldest = $i - $size + 1;
+        $snapshot = $backend->inspect(BucketKey::from('steady', (string) $oldest), $policies[$oldest % 4]);
+        if ($snapshot->remaining !== 0 || $snapshot->resetAfterMilliseconds !== 1 || $backend->pruneExpired(1) !== 0) {
+            throw new RuntimeException('Steady turnover removed a live bucket or changed its deadline.');
+        }
+        $peak = max($peak, memory_get_usage(false) - $baseline);
+    }
+}
+unset($result, $snapshot);
+if ($peak > 2 * $full + 256 * 1024) {
+    throw new RuntimeException('Backend allocations grow excessively at fixed occupancy.');
+}
+printf("steady mixed backend: %d live, %d rotations, full %d bytes, sampled peak %d bytes\n", $size, $rotations, $full, $peak);
+
+// Shrink without advancing time, then trigger compaction explicitly.
+// Keep the newest survivors and verify every deadline before full drainage.
+$end = $size + $rotations;
+for ($i = $rotations; $i < $end - $survivors; ++$i) {
+    $backend->reset(BucketKey::from('steady', (string) $i), $policies[$i % 4]);
+}
+$sparse = memory_get_usage(false) - $baseline;
+if ($backend->pruneExpired(1) !== 0) {
+    throw new RuntimeException('Sparse maintenance removed a live survivor.');
+}
+$compacted = memory_get_usage(false) - $baseline;
+verifySparseMemory('mixed backend after turnover', $full, $sparse, $compacted);
+for ($i = $end - $survivors; $i < $end; ++$i) {
+    $snapshot = $backend->inspect(BucketKey::from('steady', (string) $i), $policies[$i % 4]);
+    if ($snapshot->remaining !== 0 || $snapshot->resetAfterMilliseconds !== $i + $size - $clock->ms) {
+        throw new RuntimeException('Compaction after turnover changed a live quota.');
+    }
+}
+$clock->ms = $end - 1 + $size;
+if ($backend->pruneExpired($size) !== $survivors || $backend->pruneExpired(1) !== 0) {
+    throw new RuntimeException('Turnover backend did not drain.');
+}
