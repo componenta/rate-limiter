@@ -172,7 +172,71 @@ final class IndexIntegrityScenarios
         }
 
         self::payloadIntegrity();
+        self::reclamationProgress();
         return self::$checks;
+    }
+
+    /** Fault injection: a corrupt journal must never defeat reclamation guards. */
+    private static function reclamationProgress(): void
+    {
+        $records = new ReflectionProperty(InMemoryBackend::class, 'records');
+        $entries = new ReflectionProperty(InMemoryBackend::class, 'totalLogEntries');
+        $a = BucketKey::from('reclamation-progress', 'expired');
+        $b = BucketKey::from('reclamation-progress', 'eligible');
+        $c = BucketKey::from('reclamation-progress', 'new');
+        $log = new SlidingWindowLogPolicy(4, 10);
+        $fixed = new FixedWindowPolicy(4, 100);
+
+        foreach ([false, true] as $atomic) {
+            foreach (['empty-expired', 'hidden-expiry', 'empty-live'] as $fault) {
+                $clock = new TestClock();
+                $backend = new InMemoryBackend($clock, 4, 4, 1);
+                self::same($backend->consume($a, $log, 1)->accepted, true);
+                self::same($backend->consume($b, $fixed, 1)->accepted, true);
+
+                $stored = $records->getValue($backend);
+                $old = $stored[$a->digest];
+                if ($fault === 'hidden-expiry') {
+                    // The oldest-entry index says due, but a damaged full
+                    // expiry index hides a bucket at its exact deadline.
+                    // It must not be pruned as though it were still live.
+                    $journal = $old->value;
+                    self::corrupt($backend, 'logExpiry', $a, 11);
+                    $clock->ms = 10;
+                } else {
+                    $journal = new WindowLog();
+                    $stored[$a->digest] = new Record(
+                        $old->fingerprint, $old->observedAt, $old->expiresAt, $journal,
+                    );
+                    $records->setValue($backend, $stored);
+                    // Preserve the old global accounting. Removing this
+                    // empty expired journal frees zero entry capacity.
+                    // An empty live journal must not be dereferenced at all.
+                    $clock->ms = $fault === 'empty-expired' ? 10 : 1;
+                    if ($fault === 'empty-live') {
+                        self::corrupt($backend, 'logEntryExpiry', $a, 1);
+                    }
+                }
+                if (!$journal instanceof WindowLog) {
+                    throw new RuntimeException('Unexpected fixture journal.');
+                }
+
+                $operation = $atomic
+                    ? fn () => $backend->consumeMany(new RateLimitBatch(
+                        new RateLimitCharge($b, $fixed),
+                        new RateLimitCharge($c, $log),
+                    ))
+                    : fn () => $backend->consume($c, $log, 1);
+                self::failsClosed($operation);
+                self::same($entries->getValue($backend), 1);
+                self::same($journal->entryCount(), $fault === 'hidden-expiry' ? 1 : 0);
+                self::same($backend->inspect($b, $fixed)->remaining, 3);
+                self::same($backend->inspect($c, $log)->remaining, 4);
+                // Even on an exception the backend's reentrancy latch is
+                // released; unrelated active quotas are still inspectable.
+                self::same($backend->inspect($b, $fixed)->resetAfterMilliseconds, 100 - $clock->ms);
+            }
+        }
     }
 
     private static function payloadIntegrity(): void
