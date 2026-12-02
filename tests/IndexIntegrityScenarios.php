@@ -6,8 +6,8 @@ namespace Componenta\RateLimiter\Tests;
 
 use Componenta\RateLimiter\Backend\InMemoryBackend;
 use Componenta\RateLimiter\Exception\InvalidStoredStateException;
-use Componenta\RateLimiter\Internal\ExpiryIndex;
-use Componenta\RateLimiter\Policy\{FixedWindowPolicy, GcraPolicy, SlidingWindowLogPolicy};
+use Componenta\RateLimiter\Internal\{ExpiryIndex, Record, WindowCounters, WindowLog};
+use Componenta\RateLimiter\Policy\{FixedWindowPolicy, GcraPolicy, SlidingWindowCounterPolicy, SlidingWindowLogPolicy, TokenBucketPolicy};
 use Componenta\RateLimiter\{BucketKey, RateLimitBatch, RateLimitCharge};
 use PHPUnit\Framework\Assert;
 use ReflectionProperty;
@@ -171,6 +171,93 @@ final class IndexIntegrityScenarios
             self::same($backend->inspect($c, $log)->remaining, 4);
         }
 
+        self::payloadIntegrity();
         return self::$checks;
+    }
+
+    private static function payloadIntegrity(): void
+    {
+        $records = new ReflectionProperty(InMemoryBackend::class, 'records');
+        $entries = new ReflectionProperty(InMemoryBackend::class, 'totalLogEntries');
+        $a = BucketKey::from('payload-integrity', 'a');
+        $b = BucketKey::from('payload-integrity', 'b');
+        $c = BucketKey::from('payload-integrity', 'c');
+        $fixed = new FixedWindowPolicy(4, 100);
+        $deny = new FixedWindowPolicy(1, 100);
+
+        // Faults deliberately preserve the policy fingerprint and active
+        // deadline so that the payload guard, not policy mismatch, is tested.
+        foreach ([
+            new FixedWindowPolicy(4, 100),
+            new SlidingWindowLogPolicy(4, 100),
+            new SlidingWindowCounterPolicy(4, 50),
+            new TokenBucketPolicy(4, 1, 25),
+            new GcraPolicy(4, 1, 25),
+        ] as $policy) {
+            $clock = new TestClock();
+            $backend = new InMemoryBackend($clock, 4, 4, 4);
+            $clock->ms = 20;
+            self::same($backend->consume($a, $policy, 1)->accepted, true);
+            self::same($backend->consume($b, $fixed, 1)->accepted, true);
+            self::same($backend->consume($c, $deny, 1)->accepted, true);
+            $clock->ms = 21;
+            $original = $records->getValue($backend);
+            $record = $original[$a->digest];
+            $badValue = $policy instanceof SlidingWindowLogPolicy || $policy instanceof SlidingWindowCounterPolicy
+                ? 1 : new WindowCounters(0, 1);
+            $damaged = $original;
+            $damaged[$a->digest] = new Record($record->fingerprint, $record->observedAt, $record->expiresAt, $badValue);
+            $records->setValue($backend, $damaged);
+            $count = $entries->getValue($backend);
+            self::failsClosed(fn () => $backend->inspect($a, $policy));
+            self::failsClosed(fn () => $backend->consume($a, $policy, 1));
+            self::failsClosed(fn () => $backend->consumeMany(new RateLimitBatch(
+                new RateLimitCharge($b, $fixed),
+                new RateLimitCharge($c, $deny),
+                new RateLimitCharge($a, $policy),
+            )));
+            self::same($records->getValue($backend), $damaged);
+            self::same($entries->getValue($backend), $count);
+            self::same($backend->inspect($b, $fixed)->remaining, 3);
+            self::same($backend->inspect($c, $deny)->remaining, 0);
+        }
+
+        // A log's newest timestamp must equal the last committed observation.
+        // Both an empty journal and a stale tail must be rejected before
+        // expiry changes the journal or the global entry count.
+        $policy = new SlidingWindowLogPolicy(4, 10);
+        $clock = new TestClock();
+        $backend = new InMemoryBackend($clock, 4, 4, 4);
+        $clock->ms = 20;
+        self::same($backend->consume($a, $policy, 1)->accepted, true);
+        self::same($backend->consume($b, $fixed, 1)->accepted, true);
+        $clock->ms = 25;
+        $original = $records->getValue($backend);
+        $record = $original[$a->digest];
+        foreach ([null, 0, 19, 21] as $at) {
+            $journal = new WindowLog();
+            if ($at !== null) {
+                $journal->append($at, 1);
+            }
+            $damaged = $original;
+            $damaged[$a->digest] = new Record($record->fingerprint, $record->observedAt, $record->expiresAt, $journal);
+            $records->setValue($backend, $damaged);
+            $count = $entries->getValue($backend);
+            self::failsClosed(fn () => $backend->inspect($a, $policy));
+            self::failsClosed(fn () => $backend->consume($a, $policy, 1));
+            self::failsClosed(fn () => $backend->consumeMany(new RateLimitBatch(
+                new RateLimitCharge($b, $fixed),
+                new RateLimitCharge($a, $policy),
+            )));
+            self::same($journal->entryCount(), $at === null ? 0 : 1);
+            self::same($journal->used(), $at === null ? 0 : 1);
+            self::same($entries->getValue($backend), $count);
+            self::same($backend->inspect($b, $fixed)->remaining, 3);
+        }
+        // Restore the original valid record; a rejected operation must not
+        // have altered its quota or kept the backend reentrancy latch set.
+        $records->setValue($backend, $original);
+        self::same($backend->inspect($a, $policy)->remaining, 3);
+        self::same($backend->consume($a, $policy, 1)->accepted, true);
     }
 }

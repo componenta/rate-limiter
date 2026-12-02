@@ -304,7 +304,13 @@ final class InMemoryBackend implements RateLimitBackendInterface, AtomicMultiBuc
             throw new InvalidStoredStateException('Invalid sliding-window payload.');
         }
         // A sliding record's observation time is its latest acceptance time.
+        // The active record must own a nonempty log ending at that instant.
+        // Reject inconsistent state before expiry can empty its journal or
+        // change aggregate accounting.
         $window = $record->expiresAt - $record->observedAt;
+        if ($window < 1 || $record->observedAt > $now || $log->needsEntry($record->observedAt)) {
+            throw new InvalidStoredStateException('Active sliding-window record has an inconsistent journal tail.');
+        }
         $before = $log->entryCount();
         $log->expire($now - $window);
         $removed = $before - $log->entryCount();
