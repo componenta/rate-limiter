@@ -328,7 +328,8 @@ final class InMemoryBackend implements RateLimitBackendInterface, AtomicMultiBuc
             return $cost > 0;
         }
         $log = $this->pruneLog($digest, $record, $now);
-        return $cost > 0 && $cost <= $policy->capacity - $log->used() && $log->needsEntry($now);
+        // pruneLog() proves that the last timestamp is observedAt.
+        return $cost > 0 && $cost <= $policy->capacity - $log->used() && $record->observedAt !== $now;
     }
 
     public function consumeMany(RateLimitBatch $batch): CompositeRateLimitResult
@@ -363,7 +364,7 @@ final class InMemoryBackend implements RateLimitBackendInterface, AtomicMultiBuc
                 if ($next === null) {
                     continue;
                 }
-                $plans[$index] = [$charge, $record, $next];
+                $plans[$index] = [$charge, $record, $next, $addsEntry];
                 if ($record === null) {
                     ++$neededKeys;
                 }
@@ -394,8 +395,8 @@ final class InMemoryBackend implements RateLimitBackendInterface, AtomicMultiBuc
             $result = new CompositeRateLimitResult(true, $snapshots, 0);
             $this->ensureSpace($now, $neededKeys);
             $this->ensureLogSpace($now, $neededEntries);
-            foreach ($plans as [$charge, $record, $next]) {
-                $this->commitCharge($charge->key->digest, $record, $next, $charge->cost);
+            foreach ($plans as [$charge, $record, $next, $addsEntry]) {
+                $this->commitCharge($charge->key->digest, $record, $next, $charge->cost, $addsEntry);
             }
             return $result;
         } finally {
@@ -403,19 +404,25 @@ final class InMemoryBackend implements RateLimitBackendInterface, AtomicMultiBuc
         }
     }
 
-    private function commitCharge(string $digest, ?Record $previous, Record $next, int $cost): void
+    private function commitCharge(string $digest, ?Record $previous, Record $next, int $cost, bool $addsEntry): void
     {
+        // Admission already counted new entries at the shared observation.
+        // Subsequent capacity reclamation cannot change a planned live
+        // journal's tail: its expired prefix was pruned during preparation.
+        // The owned index also needs no update for an unchanged deadline.
+        $deadlineChanged = $previous?->expiresAt !== $next->expiresAt;
         if ($next->value instanceof WindowLog) {
-            $addsEntry = $next->value->needsEntry($next->observedAt);
             $next->value->append($next->observedAt, $cost);
             if ($addsEntry) {
                 ++$this->totalLogEntries;
             }
-            $this->logExpiry->set($digest, $next->expiresAt);
+            if ($deadlineChanged) {
+                $this->logExpiry->set($digest, $next->expiresAt);
+            }
             if ($previous === null) {
                 $this->logEntryExpiry->set($digest, $next->expiresAt);
             }
-        } else {
+        } elseif ($deadlineChanged) {
             $this->expiry->set($digest, $next->expiresAt);
         }
         $this->records[$digest] = $next;
@@ -439,7 +446,7 @@ final class InMemoryBackend implements RateLimitBackendInterface, AtomicMultiBuc
             }
             [$snapshot, $retry, $next] = Transitions::evaluate($policy, $record, $fingerprint, $now, $cost);
             if ($next !== null) {
-                $this->commitCharge($key->digest, $record, $next, $cost);
+                $this->commitCharge($key->digest, $record, $next, $cost, $addsEntry);
             }
             return [$snapshot, $retry];
         } finally {

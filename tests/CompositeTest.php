@@ -14,3 +14,5 @@ it('validates and delegates atomic batch values and exceptions', fn () => Compos
 it('rejects invalid serialized batch and composite result objects', fn () => CompositeScenarios::serialization());
 
 it('evaluates every policy after early, middle and late atomic denials without spending quota', fn () => CompositeScenarios::denialPositions());
+
+it('preserves planned entry counts and unchanged or extended expiry deadlines on commit', fn () => CompositeScenarios::committedDeadlines());

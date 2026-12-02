@@ -33,8 +33,8 @@ jobs:
         env:
           XDEBUG_MODE: 'off'
         run: |
-          git worktree add --detach "$RUNNER_TEMP/rl-before-batch" 32b4a52cd057df877b562771f37ea8c902804d21
-          php tools/bench-composite.php "$RUNNER_TEMP/rl-before-batch"
+          git worktree add --detach "$RUNNER_TEMP/rl-before-commit" 24e2c6d9d9dad109540a5883937ab604ef8b72cc
+          php tools/bench-composite.php "$RUNNER_TEMP/rl-before-commit"
   mutation:
     runs-on: ubuntu-latest
     steps:
