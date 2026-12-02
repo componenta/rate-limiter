@@ -65,6 +65,59 @@ final class ExpiryIndexScenarios
             ++$count;
         }
         self::same($index->expiredKey(PHP_INT_MAX), null);
-        return $count + 1;
+        return $count + 1 + self::structuralOracle();
+    }
+
+    /**
+     * Check the complete heap and reverse position index, not just the root.
+     * Dense ties exercise no-move, upward and downward repairs after removing
+     * an arbitrary entry, including moving the last item into its slot.
+     */
+    public static function structuralOracle(): int
+    {
+        $random = new Randomizer(new Mt19937(190013));
+        $keysProperty = new \ReflectionProperty(ExpiryIndex::class, 'keys');
+        $deadlinesProperty = new \ReflectionProperty(ExpiryIndex::class, 'deadlines');
+        $positionsProperty = new \ReflectionProperty(ExpiryIndex::class, 'positions');
+        $checks = 0;
+        foreach ([1, 2, 3, 7, 32, 63] as $size) {
+            $index = new ExpiryIndex();
+            $oracle = [];
+            for ($step = 0; $step < 600; ++$step) {
+                $key = 'k' . $random->getInt(1, $size);
+                if ($random->getInt(0, 4) < 2) {
+                    $index->remove($key);
+                    unset($oracle[$key]);
+                } else {
+                    $deadline = $random->getInt(0, 7);
+                    $index->set($key, $deadline);
+                    $oracle[$key] = $deadline;
+                }
+
+                $keys = $keysProperty->getValue($index);
+                $deadlines = $deadlinesProperty->getValue($index);
+                $positions = $positionsProperty->getValue($index);
+                self::same(array_is_list($keys) && array_is_list($deadlines), true);
+                self::same(count($keys), count($oracle));
+                self::same(count($deadlines), count($oracle));
+                self::same(count($positions), count($oracle));
+                $checks += 4;
+
+                $actual = [];
+                $valid = true;
+                foreach ($keys as $position => $storedKey) {
+                    $valid = $valid
+                        && ($positions[$storedKey] ?? null) === $position
+                        && ($position === 0 || $deadlines[intdiv($position - 1, 2)] <= $deadlines[$position]);
+                    $actual[$storedKey] = $deadlines[$position];
+                }
+                ksort($actual);
+                ksort($oracle);
+                self::same($valid, true);
+                self::same($actual, $oracle);
+                $checks += 2;
+            }
+        }
+        return $checks;
     }
 }

@@ -22,7 +22,7 @@ final class ExpiryIndex
             $this->positions[$key] = $position;
             $this->keys[] = $key;
             $this->deadlines[] = $deadline;
-            $this->up($position);
+            $this->up($position, $key, $deadline);
             return;
         }
         $old = $this->deadlines[$position];
@@ -31,9 +31,9 @@ final class ExpiryIndex
         }
         $this->deadlines[$position] = $deadline;
         if ($deadline < $old) {
-            $this->up($position);
+            $this->up($position, $key, $deadline);
         } else {
-            $this->down($position);
+            $this->down($position, $key, $deadline);
         }
     }
 
@@ -67,9 +67,9 @@ final class ExpiryIndex
         array_pop($this->keys);
         array_pop($this->deadlines);
         if ($deadline < $old) {
-            $this->up($position);
+            $this->up($position, $moved, $deadline);
         } elseif ($deadline > $old) {
-            $this->down($position);
+            $this->down($position, $moved, $deadline);
         }
     }
 
@@ -78,39 +78,49 @@ final class ExpiryIndex
         return isset($this->deadlines[0]) && $this->deadlines[0] <= $now ? $this->keys[0] : null;
     }
 
-    private function up(int $position): void
+    private function up(int $position, string $key, int $deadline): void
     {
+        // Carry the affected entry through the heap and fill the hole once.
+        // This updates each displaced entry only once rather than swapping.
+        $start = $position;
         while ($position > 0) {
             $parent = intdiv($position - 1, 2);
-            if ($this->deadlines[$parent] <= $this->deadlines[$position]) {
-                return;
+            if ($this->deadlines[$parent] <= $deadline) {
+                break;
             }
-            $this->swap($position, $parent);
+            $moved = $this->keys[$parent];
+            $this->keys[$position] = $moved;
+            $this->deadlines[$position] = $this->deadlines[$parent];
+            $this->positions[$moved] = $position;
             $position = $parent;
+        }
+        if ($position !== $start) {
+            $this->keys[$position] = $key;
+            $this->deadlines[$position] = $deadline;
+            $this->positions[$key] = $position;
         }
     }
 
-    private function down(int $position): void
+    private function down(int $position, string $key, int $deadline): void
     {
+        $start = $position;
         $size = count($this->keys);
         while (($left = 2 * $position + 1) < $size) {
             $right = $left + 1;
             $child = $right < $size && $this->deadlines[$right] < $this->deadlines[$left] ? $right : $left;
-            if ($this->deadlines[$position] <= $this->deadlines[$child]) {
-                return;
+            if ($deadline <= $this->deadlines[$child]) {
+                break;
             }
-            $this->swap($position, $child);
+            $moved = $this->keys[$child];
+            $this->keys[$position] = $moved;
+            $this->deadlines[$position] = $this->deadlines[$child];
+            $this->positions[$moved] = $position;
             $position = $child;
         }
-    }
-
-    private function swap(int $a, int $b): void
-    {
-        $keyA = $this->keys[$a];
-        $keyB = $this->keys[$b];
-        [$this->keys[$a], $this->keys[$b]] = [$keyB, $keyA];
-        [$this->deadlines[$a], $this->deadlines[$b]] = [$this->deadlines[$b], $this->deadlines[$a]];
-        $this->positions[$keyA] = $b;
-        $this->positions[$keyB] = $a;
+        if ($position !== $start) {
+            $this->keys[$position] = $key;
+            $this->deadlines[$position] = $deadline;
+            $this->positions[$key] = $position;
+        }
     }
 }
