@@ -65,7 +65,7 @@ final class ExpiryIndexScenarios
             ++$count;
         }
         self::same($index->expiredKey(PHP_INT_MAX), null);
-        return $count + 1 + self::structuralOracle() + self::sparseCompaction();
+        return $count + 1 + self::structuralOracle() + self::sparseCompaction() + self::physicalCompaction();
     }
 
     /** Exercise actual compaction and regrowth, preserving ties and key identity. */
@@ -131,6 +131,46 @@ final class ExpiryIndexScenarios
             ++$count;
         }
         return $count;
+    }
+
+    /**
+     * Verify the physical resource contract, not just the equal contents of
+     * the arrays. Rebuilding two of the three tables is insufficient.
+     * Warm the measured path separately; keep no copies of its arrays and
+     * perform assertions only outside the memory measurement.
+     */
+    public static function physicalCompaction(): int
+    {
+        $measure = static function (): array {
+            $index = new ExpiryIndex();
+            $baseline = memory_get_usage(false);
+            for ($i = 0; $i < 16_384; ++$i) {
+                $index->set('physical-' . $i, $i);
+            }
+            $full = memory_get_usage(false) - $baseline;
+            for ($i = 0; $i < 16_256; ++$i) {
+                $index->remove('physical-' . $i);
+            }
+            $index->compactIfSparse();
+            $retained = memory_get_usage(false) - $baseline;
+
+            // Check that memory was not reclaimed by accidentally deleting
+            // the live suffix. Its entire expiry order must still be exact.
+            $valid = true;
+            for ($i = 16_256; $i < 16_384; ++$i) {
+                $valid = $valid && $index->expiredKey($i) === 'physical-' . $i;
+                $index->remove('physical-' . $i);
+            }
+            return [$full, $retained, $valid && $index->expiredKey(PHP_INT_MAX) === null];
+        };
+        $measure();
+        [$full, $retained, $valid] = $measure();
+        self::same($valid, true);
+        self::same($full > 0, true);
+        // Relative tolerance (with a floor for small runtime allocations)
+        // allows allocator variation, but not a full-size surviving array.
+        self::same($retained <= max(64 * 1024, intdiv($full, 10)), true);
+        return 3;
     }
 
     /**
