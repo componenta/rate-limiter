@@ -173,6 +173,7 @@ final class IndexIntegrityScenarios
 
         self::payloadIntegrity();
         self::reclamationProgress();
+        self::temporalIntegrity();
         return self::$checks;
     }
 
@@ -237,6 +238,109 @@ final class IndexIntegrityScenarios
                 self::same($backend->inspect($b, $fixed)->resetAfterMilliseconds, 100 - $clock->ms);
             }
         }
+    }
+
+    /** Invalid immutable timestamps must never authorize cleanup or debit. */
+    private static function temporalIntegrity(): void
+    {
+        $records = new ReflectionProperty(InMemoryBackend::class, 'records');
+        $entries = new ReflectionProperty(InMemoryBackend::class, 'totalLogEntries');
+        $a = BucketKey::from('time-integrity', 'damaged');
+        $b = BucketKey::from('time-integrity', 'eligible');
+        $c = BucketKey::from('time-integrity', 'denied');
+        $fresh = BucketKey::from('time-integrity', 'fresh');
+        $fixed = new FixedWindowPolicy(4, 100);
+        $deny = new FixedWindowPolicy(1, 100);
+        $maximum = 4503599627370495;
+        foreach ([
+            $fixed, new SlidingWindowLogPolicy(4, 100),
+            new SlidingWindowCounterPolicy(4, 50),
+            new TokenBucketPolicy(4, 1, 25), new GcraPolicy(4, 1, 25),
+        ] as $policy) {
+            $clock = new TestClock();
+            $backend = new InMemoryBackend($clock, 3, 4, 4);
+            $clock->ms = 20;
+            self::same($backend->consume($a, $policy, 1)->accepted, true);
+            self::same($backend->consume($b, $fixed, 1)->accepted, true);
+            self::same($backend->consume($c, $deny, 1)->accepted, true);
+            $clock->ms = 21;
+            $original = $records->getValue($backend);
+            $record = $original[$a->digest];
+            $count = $entries->getValue($backend);
+            foreach ([
+                [PHP_INT_MIN, $record->expiresAt], [-1, $record->expiresAt],
+                [22, $record->expiresAt], [20, 20], [20, 19], [22, 21],
+                [20, $maximum + 1], [20, PHP_INT_MAX],
+            ] as [$observed, $expiry]) {
+                $damaged = $original;
+                $damaged[$a->digest] = new Record(
+                    $record->fingerprint, $observed, $expiry, $record->value,
+                );
+                $records->setValue($backend, $damaged);
+
+                self::failsClosed(fn () => $backend->inspect($a, $policy));
+                self::failsClosed(fn () => $backend->consume($a, $policy, 1));
+                self::failsClosed(fn () => $backend->reset($a, $policy));
+                self::failsClosed(fn () => $backend->consumeMany(new RateLimitBatch(
+                    new RateLimitCharge($b, $fixed), new RateLimitCharge($c, $deny),
+                    new RateLimitCharge($a, $policy),
+                )));
+                self::same($records->getValue($backend), $damaged);
+                self::same($entries->getValue($backend), $count);
+                self::same($backend->inspect($b, $fixed)->remaining, 3);
+                self::same($backend->inspect($c, $deny)->remaining, 0);
+            }
+            $records->setValue($backend, $original);
+            self::same($backend->consume($a, $policy, 1)->accepted, true);
+        }
+
+        // A damaged record that appears fully expired is also unsafe to
+        // remove through an index. Check both direct maintenance and key
+        // pressure, including the independent log-specific entry budget.
+        foreach ([$fixed, new SlidingWindowLogPolicy(4, 10)] as $policy) {
+            $clock = new TestClock();
+            $backend = new InMemoryBackend($clock, 1, 4, 1);
+            self::same($backend->consume($a, $policy, 1)->accepted, true);
+            $clock->ms = 101;
+            $original = $records->getValue($backend);
+            $record = $original[$a->digest];
+            $damaged = $original;
+            $damaged[$a->digest] = new Record($record->fingerprint, -1, $record->expiresAt, $record->value);
+            $records->setValue($backend, $damaged);
+            $count = $entries->getValue($backend);
+            self::failsClosed(fn () => $backend->pruneExpired(1));
+            self::failsClosed(fn () => $backend->consume($fresh, $fixed, 1));
+            self::same($records->getValue($backend), $damaged);
+            self::same($entries->getValue($backend), $count);
+            $records->setValue($backend, $original);
+            self::same($backend->pruneExpired(1), 1);
+        }
+
+        // Entry pressure on a still-active foreign log reaches the oldest
+        // entry index without preparing the damaged record as a charge.
+        $clock = new TestClock();
+        $backend = new InMemoryBackend($clock, 4, 4, 2);
+        $log = new SlidingWindowLogPolicy(4, 10);
+        self::same($backend->consume($a, $log, 1)->accepted, true);
+        $clock->ms = 5;
+        self::same($backend->consume($a, $log, 1)->accepted, true);
+        self::same($backend->consume($b, $fixed, 1)->accepted, true);
+        $clock->ms = 10;
+        $original = $records->getValue($backend);
+        $record = $original[$a->digest];
+        $damaged = $original;
+        $damaged[$a->digest] = new Record(
+            $record->fingerprint, PHP_INT_MIN, $record->expiresAt, $record->value,
+        );
+        $records->setValue($backend, $damaged);
+        self::failsClosed(fn () => $backend->consumeMany(new RateLimitBatch(
+            new RateLimitCharge($b, $fixed), new RateLimitCharge($fresh, $log),
+        )));
+        self::same($entries->getValue($backend), 2);
+        self::same($record->value instanceof WindowLog ? $record->value->entryCount() : -1, 2);
+        self::same($backend->inspect($b, $fixed)->remaining, 3);
+        $records->setValue($backend, $original);
+        self::same($backend->consume($fresh, $log, 1)->accepted, true);
     }
 
     private static function payloadIntegrity(): void

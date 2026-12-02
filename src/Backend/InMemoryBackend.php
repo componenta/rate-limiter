@@ -157,12 +157,14 @@ final class InMemoryBackend implements RateLimitBackendInterface, AtomicMultiBuc
     {
         $fingerprint = $policy->fingerprint;
         $record = $this->records[$key->digest] ?? null;
-        if ($record !== null && $record->expiresAt <= $now) {
-            $this->forget($key->digest);
-            $record = null;
-        }
-        if ($record !== null && $record->fingerprint !== $fingerprint) {
-            throw new PolicyMismatchException('Active bucket uses another policy.');
+        if ($record !== null) {
+            $record->assertTemporalBounds($now);
+            if ($record->expiresAt <= $now) {
+                $this->forget($key->digest);
+                $record = null;
+            } elseif ($record->fingerprint !== $fingerprint) {
+                throw new PolicyMismatchException('Active bucket uses another policy.');
+            }
         }
         return [$now, $fingerprint, $record];
     }
@@ -226,6 +228,7 @@ final class InMemoryBackend implements RateLimitBackendInterface, AtomicMultiBuc
     private function expiredRecord(string $digest, int $now, bool $isLog): Record
     {
         $record = $this->indexedRecord($digest);
+        $record->assertTemporalBounds($now);
         if (($record->value instanceof WindowLog) !== $isLog) {
             throw new InvalidStoredStateException('Expiry index references a bucket of the wrong kind.');
         }
@@ -302,6 +305,7 @@ final class InMemoryBackend implements RateLimitBackendInterface, AtomicMultiBuc
             throw new BackendCapacityException('No space for another sliding-window log entry.');
         }
         $record = $this->indexedRecord($expired);
+        $record->assertTemporalBounds($now);
         $log = $record->value;
         if (!$log instanceof WindowLog || $record->expiresAt <= $now || $log->entryCount() === 0) {
             throw new InvalidStoredStateException('Oldest-entry index references an invalid live log.');
@@ -325,7 +329,9 @@ final class InMemoryBackend implements RateLimitBackendInterface, AtomicMultiBuc
         // Reject inconsistent state before expiry can empty its journal or
         // change aggregate accounting.
         $window = $record->expiresAt - $record->observedAt;
-        if ($window < 1 || $record->observedAt > $now || $log->needsEntry($record->observedAt)) {
+        // Both direct preparation and foreign reclamation have already
+        // validated the observation and expiry bounds.
+        if ($log->needsEntry($record->observedAt)) {
             throw new InvalidStoredStateException('Active sliding-window record has an inconsistent journal tail.');
         }
         $before = $log->entryCount();
