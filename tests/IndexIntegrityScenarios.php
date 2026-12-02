@@ -174,6 +174,7 @@ final class IndexIntegrityScenarios
         self::payloadIntegrity();
         self::reclamationProgress();
         self::temporalIntegrity();
+        self::numericIntegrity();
         return self::$checks;
     }
 
@@ -341,6 +342,82 @@ final class IndexIntegrityScenarios
         self::same($backend->inspect($b, $fixed)->remaining, 3);
         $records->setValue($backend, $original);
         self::same($backend->consume($fresh, $log, 1)->accepted, true);
+    }
+
+    /** Detect invalid numeric payloads before arithmetic or a speculative debit. */
+    private static function numericIntegrity(): void
+    {
+        $records = new ReflectionProperty(InMemoryBackend::class, 'records');
+        $a = BucketKey::from('numeric-integrity', 'a');
+        $b = BucketKey::from('numeric-integrity', 'b');
+        $c = BucketKey::from('numeric-integrity', 'c');
+        $fixed = new FixedWindowPolicy(4, 100);
+        $deny = new FixedWindowPolicy(1, 100);
+        foreach ([
+            $fixed, new SlidingWindowCounterPolicy(4, 50),
+            new TokenBucketPolicy(4, 1, 25), new GcraPolicy(4, 1, 25),
+        ] as $policy) {
+            $clock = new TestClock();
+            $backend = new InMemoryBackend($clock, 3, 4, 4);
+            $clock->ms = 70;
+            self::same($backend->consume($a, $policy, 1)->accepted, true);
+            self::same($backend->consume($b, $fixed, 1)->accepted, true);
+            self::same($backend->consume($c, $deny, 1)->accepted, true);
+            $clock->ms = 71;
+            $original = $records->getValue($backend);
+            $record = $original[$a->digest];
+            $badValues = match (true) {
+                $policy instanceof FixedWindowPolicy => [PHP_INT_MIN, -1, 0, 5, PHP_INT_MAX],
+                $policy instanceof TokenBucketPolicy => [PHP_INT_MIN, -1, 76, 100, PHP_INT_MAX],
+                $policy instanceof GcraPolicy => [PHP_INT_MIN, -1, 0, 24, 101, PHP_INT_MAX],
+                default => [
+                    new WindowCounters(-1, 1), new WindowCounters(5, 1),
+                    new WindowCounters(PHP_INT_MAX, 1),
+                    new WindowCounters(0, -1), new WindowCounters(0, 0),
+                    new WindowCounters(0, 5), new WindowCounters(0, PHP_INT_MAX),
+                    // Valid individual counts but inadmissible weighted usage.
+                    new WindowCounters(4, 4),
+                ],
+            };
+            $faults = [];
+            foreach ($badValues as $value) {
+                $faults[] = [$record->observedAt, $record->expiresAt, $value];
+            }
+            // Both deadlines remain active and obey general timestamp bounds,
+            // but neither describes the saved quota. A one-unit fixed debit
+            // cannot have been preceded by an earlier acceptance in its window.
+            $faults[] = [$record->observedAt, $record->expiresAt - 1, $record->value];
+            $faults[] = [$record->observedAt, $record->expiresAt + 1, $record->value];
+            if ($policy instanceof FixedWindowPolicy) {
+                $faults[] = [70, 99, 2]; // Window would begin before epoch.
+            }
+            if ($policy instanceof SlidingWindowCounterPolicy) {
+                // In the first aligned window previous usage is impossible.
+                // Keep the record active at now=71 and its deadline canonical.
+                $faults[] = [20, 100, new WindowCounters(1, 1)];
+            }
+            foreach ($faults as [$observed, $expiry, $value]) {
+                $damaged = $original;
+                $damaged[$a->digest] = new Record(
+                    $record->fingerprint, $observed, $expiry, $value,
+                );
+                $records->setValue($backend, $damaged);
+                self::failsClosed(fn () => $backend->inspect($a, $policy));
+                self::failsClosed(fn () => $backend->consume($a, $policy, 1));
+                self::failsClosed(fn () => $backend->consumeMany(new RateLimitBatch(
+                    new RateLimitCharge($b, $fixed), new RateLimitCharge($a, $policy),
+                )));
+                self::failsClosed(fn () => $backend->consumeMany(new RateLimitBatch(
+                    new RateLimitCharge($b, $fixed), new RateLimitCharge($c, $deny),
+                    new RateLimitCharge($a, $policy),
+                )));
+                self::same($records->getValue($backend), $damaged);
+                self::same($backend->inspect($b, $fixed)->remaining, 3);
+                self::same($backend->inspect($c, $deny)->remaining, 0);
+            }
+            $records->setValue($backend, $original);
+            self::same($backend->consume($a, $policy, 1)->accepted, true);
+        }
     }
 
     private static function payloadIntegrity(): void

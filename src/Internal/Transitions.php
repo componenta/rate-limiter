@@ -31,9 +31,16 @@ final class Transitions
     private static function fixed(FixedWindowPolicy $policy, ?Record $record, string $fingerprint, int $now, int $cost, bool $prepareDebit): array
     {
         $used = self::integerValue($record, 0);
+        $expiry = $record->expiresAt ?? $now + $policy->windowMilliseconds;
+        if ($record !== null) {
+            $start = $expiry - $policy->windowMilliseconds;
+            if ($used < 1 || $used > $policy->capacity || $start < 0 || $start > $record->observedAt
+                || ($used === 1 && $start < $record->observedAt)) {
+                throw new InvalidStoredStateException('Invalid fixed-window quota or deadline.');
+            }
+        }
         $remaining = $policy->capacity - $used;
         $accepted = $cost <= $remaining;
-        $expiry = $record->expiresAt ?? $now + $policy->windowMilliseconds;
         $debit = $accepted && $prepareDebit && $cost > 0;
         if ($debit) {
             $used += $cost;
@@ -81,15 +88,24 @@ final class Transitions
         $rate = $policy->refillTokens;
         $maximum = $policy->capacity * $period;
         $credit = self::integerValue($record, $maximum);
-        $elapsed = $now - ($record->observedAt ?? $now);
-        $credit = $elapsed >= Limits::ceilDiv($maximum - $credit, $rate) ? $maximum : $credit + $elapsed * $rate;
+        $reset = 0;
+        if ($record !== null) {
+            if ($credit < 0 || $credit > $maximum - $period
+                || $record->expiresAt - $record->observedAt !== Limits::ceilDiv($maximum - $credit, $rate)) {
+                throw new InvalidStoredStateException('Invalid token-bucket credit or deadline.');
+            }
+            // The owning backend admits only active, temporally valid records.
+            // Elapsed * rate is strictly below the stored debt, hence exact.
+            $credit += ($now - $record->observedAt) * $rate;
+            $reset = $record->expiresAt - $now;
+        }
         $charge = $cost * $period;
         $accepted = $charge <= $credit;
         $debit = $accepted && $prepareDebit && $cost > 0;
         if ($debit) {
             $credit -= $charge;
+            $reset = Limits::ceilDiv($maximum - $credit, $rate);
         }
-        $reset = Limits::ceilDiv($maximum - $credit, $rate);
         $retry = $accepted ? 0 : Limits::ceilDiv($charge - $credit, $rate);
         $snapshot = new RateLimitSnapshot($policy->capacity, intdiv($credit, $period), $reset);
         return [$snapshot, $retry, $debit ? new Record($fingerprint, $now, $now + $reset, $credit) : null];
@@ -100,20 +116,33 @@ final class Transitions
     {
         $window = $policy->windowMilliseconds;
         $maximum = $policy->capacity * $window;
-        $untilBoundary = $window - $now % $window;
         $previous = $current = 0;
         if ($record !== null) {
             $counters = $record->value;
             if (!$counters instanceof WindowCounters) {
                 throw new InvalidStoredStateException('Invalid sliding-window counter payload.');
             }
-            $windows = intdiv($now, $window) - intdiv($record->observedAt, $window);
-            if ($windows === 0) {
+            $boundaryAtObservation = $window - $record->observedAt % $window;
+            if ($counters->previous < 0 || $counters->previous > $policy->capacity
+                || $counters->current < 1 || $counters->current > $policy->capacity
+                || ($counters->previous > 0 && $record->observedAt < $window)
+                || $counters->previous * $boundaryAtObservation > ($policy->capacity - $counters->current) * $window
+                || $record->expiresAt - $record->observedAt !== $boundaryAtObservation + $window) {
+                throw new InvalidStoredStateException('Invalid sliding-window counter quota or deadline.');
+            }
+            // The validated deadline is the end of the following window.
+            // Active records can only be in the original or next window.
+            $reset = $record->expiresAt - $now;
+            if ($reset > $window) {
                 $previous = $counters->previous;
                 $current = $counters->current;
-            } elseif ($windows === 1) {
+                $untilBoundary = $reset - $window;
+            } else {
                 $previous = $counters->current;
+                $untilBoundary = $reset;
             }
+        } else {
+            $untilBoundary = $window - $now % $window;
         }
 
         // Represent the estimate as an exact numerator in units of 1/window.
@@ -152,16 +181,23 @@ final class Transitions
         // TAT is represented by its nonnegative scaled lead over observedAt.
         // Never multiply an absolute Unix timestamp by the rate.
         $lead = self::integerValue($record, 0);
-        $elapsed = $now - ($record->observedAt ?? $now);
-        $lead = $elapsed >= Limits::ceilDiv($lead, $rate) ? 0 : $lead - $elapsed * $rate;
+        $reset = 0;
+        if ($record !== null) {
+            if ($lead < $period || $lead > $maximum
+                || $record->expiresAt - $record->observedAt !== Limits::ceilDiv($lead, $rate)) {
+                throw new InvalidStoredStateException('Invalid GCRA lead or deadline.');
+            }
+            $lead -= ($now - $record->observedAt) * $rate;
+            $reset = $record->expiresAt - $now;
+        }
         $charge = $cost * $period;
         $accepted = $charge <= $maximum - $lead;
         $retry = $accepted ? 0 : Limits::ceilDiv($charge - ($maximum - $lead), $rate);
         $debit = $accepted && $prepareDebit && $cost > 0;
         if ($debit) {
             $lead += $charge;
+            $reset = Limits::ceilDiv($lead, $rate);
         }
-        $reset = Limits::ceilDiv($lead, $rate);
         $snapshot = new RateLimitSnapshot($policy->capacity, intdiv($maximum - $lead, $period), $reset);
         return [$snapshot, $retry, $debit ? new Record($fingerprint, $now, $now + $reset, $lead) : null];
     }
