@@ -306,36 +306,47 @@ final class InMemoryBackend implements RateLimitBackendInterface, AtomicMultiBuc
         }
         $record = $this->indexedRecord($expired);
         $record->assertTemporalBounds($now);
-        $log = $record->value;
-        if (!$log instanceof WindowLog || $record->expiresAt <= $now || $log->entryCount() === 0) {
+        if ($record->expiresAt <= $now) {
             throw new InvalidStoredStateException('Oldest-entry index references an invalid live log.');
         }
-        $window = $record->expiresAt - $record->observedAt;
-        if ($log->firstTimestamp() + $window > $now) {
-            throw new InvalidStoredStateException('Oldest-entry index references an unexpired log entry.');
-        }
-        $this->pruneLog($expired, $record, $now);
+        $this->pruneLog($expired, $record, $now, null);
     }
 
-    /** Prune a live log, retaining its original full-recovery deadline. */
-    private function pruneLog(string $digest, Record $record, int $now): WindowLog
+    /**
+     * Prune a live log, retaining its original full-recovery deadline.
+     * A null policy means foreign-log reclamation via the oldest-entry
+     * index; that path must find at least one due entry.
+     */
+    private function pruneLog(string $digest, Record $record, int $now, ?SlidingWindowLogPolicy $policy): WindowLog
     {
         $log = $record->value;
         if (!$log instanceof WindowLog) {
             throw new InvalidStoredStateException('Invalid sliding-window payload.');
         }
-        // A sliding record's observation time is its latest acceptance time.
-        // The active record must own a nonempty log ending at that instant.
-        // Reject inconsistent state before expiry can empty its journal or
-        // change aggregate accounting.
-        $window = $record->expiresAt - $record->observedAt;
         // Both direct preparation and foreign reclamation have already
-        // validated the observation and expiry bounds.
-        if ($log->needsEntry($record->observedAt)) {
-            throw new InvalidStoredStateException('Active sliding-window record has an inconsistent journal tail.');
-        }
+        // validated the observation and expiry bounds. All checks below
+        // are O(1), before any mutation of the journal or global budget.
+        $window = $record->expiresAt - $record->observedAt;
         $before = $log->entryCount();
-        $log->expire($now - $window);
+        $used = $log->used();
+        if ($before < 1 || $before > $window || $used < $before || $used > Limits::MAX
+            || $log->needsEntry($record->observedAt)
+            || ($policy !== null && ($window !== $policy->windowMilliseconds || $used > $policy->capacity))) {
+            throw new InvalidStoredStateException('Active sliding-window record has inconsistent quota or deadline.');
+        }
+        $first = $log->firstTimestamp();
+        if ($first < 0 || $first > $record->observedAt || $first <= $record->observedAt - $window) {
+            throw new InvalidStoredStateException('Invalid oldest sliding-window observation.');
+        }
+        $cutoff = $now - $window;
+        if ($first > $cutoff) {
+            if ($policy === null) {
+                throw new InvalidStoredStateException('Oldest-entry index references an unexpired log entry.');
+            }
+            return $log;
+        }
+
+        $log->expire($cutoff);
         $removed = $before - $log->entryCount();
         if ($removed > 0) {
             $this->totalLogEntries -= $removed;
@@ -350,7 +361,7 @@ final class InMemoryBackend implements RateLimitBackendInterface, AtomicMultiBuc
         if ($record === null) {
             return $cost > 0;
         }
-        $log = $this->pruneLog($digest, $record, $now);
+        $log = $this->pruneLog($digest, $record, $now, $policy);
         // pruneLog() proves that the last timestamp is observedAt.
         return $cost > 0 && $cost <= $policy->capacity - $log->used() && $record->observedAt !== $now;
     }

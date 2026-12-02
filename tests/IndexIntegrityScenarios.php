@@ -175,6 +175,7 @@ final class IndexIntegrityScenarios
         self::reclamationProgress();
         self::temporalIntegrity();
         self::numericIntegrity();
+        self::journalIntegrity();
         return self::$checks;
     }
 
@@ -418,6 +419,84 @@ final class IndexIntegrityScenarios
             $records->setValue($backend, $original);
             self::same($backend->consume($a, $policy, 1)->accepted, true);
         }
+    }
+
+    /** Local journal bounds must be checked before expired entries are pruned. */
+    private static function journalIntegrity(): void
+    {
+        $records = new ReflectionProperty(InMemoryBackend::class, 'records');
+        $entries = new ReflectionProperty(InMemoryBackend::class, 'totalLogEntries');
+        $a = BucketKey::from('journal-integrity', 'a');
+        $b = BucketKey::from('journal-integrity', 'b');
+        $c = BucketKey::from('journal-integrity', 'c');
+        $policy = new SlidingWindowLogPolicy(4, 100);
+        $fixed = new FixedWindowPolicy(4, 100);
+        $deny = new FixedWindowPolicy(1, 100);
+
+        $clock = new TestClock();
+        $backend = new InMemoryBackend($clock, 3, 4, 4);
+        $clock->ms = 70;
+        self::same($backend->consume($a, $policy, 1)->accepted, true);
+        $clock->ms = 120;
+        self::same($backend->consume($a, $policy, 1)->accepted, true);
+        self::same($backend->consume($b, $fixed, 1)->accepted, true);
+        self::same($backend->consume($c, $deny, 1)->accepted, true);
+        $clock->ms = 170;
+        $original = $records->getValue($backend);
+        $record = $original[$a->digest];
+        $count = $entries->getValue($backend);
+
+        // A width mismatch could discard still-live entries (or retain
+        // old quota too long) before noticing the inconsistent snapshot.
+        foreach ([220 - 1, 220 + 1] as $expiry) {
+            $damaged = $original;
+            $damaged[$a->digest] = new Record(
+                $record->fingerprint, 120, $expiry, $record->value,
+            );
+            $records->setValue($backend, $damaged);
+            self::failsClosed(fn () => $backend->inspect($a, $policy));
+            self::failsClosed(fn () => $backend->consumeMany(new RateLimitBatch(
+                new RateLimitCharge($b, $fixed), new RateLimitCharge($a, $policy),
+            )));
+            self::same($record->value instanceof WindowLog ? $record->value->entryCount() : -1, 2);
+            self::same($entries->getValue($backend), $count);
+        }
+
+        foreach ([
+            [[120, 0]],
+            [[120, 5]],
+            [[119, 0], [120, 1]], // Fewer used units than distinct timestamps.
+            [[-1, 1], [120, 1]],
+            [[20, 1], [120, 1]], // Already expired at the last accepted observation.
+            [[21, 1], [120, 4503599627370495]], // Beyond the exact credit ceiling.
+        ] as $pairs) {
+            $journal = new WindowLog();
+            foreach ($pairs as [$timestamp, $cost]) {
+                $journal->append($timestamp, $cost);
+            }
+            $damaged = $original;
+            $damaged[$a->digest] = new Record($record->fingerprint, 120, 220, $journal);
+            $records->setValue($backend, $damaged);
+            $used = $journal->used();
+            self::failsClosed(fn () => $backend->inspect($a, $policy));
+            self::failsClosed(fn () => $backend->consume($a, $policy, 1));
+            self::failsClosed(fn () => $backend->consumeMany(new RateLimitBatch(
+                new RateLimitCharge($b, $fixed), new RateLimitCharge($c, $deny),
+                new RateLimitCharge($a, $policy),
+            )));
+            self::same($journal->used(), $used);
+            self::same($journal->entryCount(), count($pairs));
+            self::same($entries->getValue($backend), $count);
+            self::same($backend->inspect($b, $fixed)->remaining, 3);
+            self::same($backend->inspect($c, $deny)->remaining, 0);
+        }
+
+        $records->setValue($backend, $original);
+        // Only the genuine first timestamp is now due; the original
+        // journal must recover exactly one unit on the boundary.
+        self::same($backend->inspect($a, $policy)->remaining, 3);
+        self::same($entries->getValue($backend), $count - 1);
+        self::same($backend->consume($a, $policy, 3)->accepted, true);
     }
 
     private static function payloadIntegrity(): void
