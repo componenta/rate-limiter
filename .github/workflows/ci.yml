@@ -46,3 +46,19 @@ jobs:
           tools: composer:v2
       - run: composer install --no-interaction --prefer-dist
       - run: composer test:mutation
+
+  file-backend-windows:
+    if: github.ref == 'refs/heads/refactor/unify-throttle-rate-limiter'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.5'
+          coverage: none
+          tools: composer:v2
+      - run: composer install --no-interaction --prefer-dist
+      - name: Verify the shared local filesystem backend
+        run: php vendor/bin/pest tests/FileBackendTest.php

@@ -428,3 +428,83 @@ it('rejects invalid stored quota without changing it or masking the failure duri
     'inconsistent fixed-window deadline' => ['100000:101001:1'],
     'unexpected trailing bytes' => ['100000:101000:1:extra'],
 ]);
+
+it('continues bounded maintenance across live and invalid quota entries in a single shard', function (): void {
+    withFileBackendDirectory(function (string $directory): void {
+        $clock = new TestClock();
+        $clock->ms = 100_000;
+        $backend = new FileBackend($directory, $clock);
+        $short = new FixedWindowPolicy(1, 1000);
+        $long = new FixedWindowPolicy(1, 10_000);
+
+        // Deliberately put independent buckets in the same filesystem segment.
+        // Discover the actual traversal order before setting up the storage faults.
+        $keys = [];
+        $shardId = substr(BucketKey::from('mixed-prune', 'anchor')->digest, 0, 2);
+        for ($i = 0; count($keys) < 6 && $i < 20_000; ++$i) {
+            $key = BucketKey::from('mixed-prune', (string) $i);
+            if (substr($key->digest, 0, 2) === $shardId) {
+                $keys[$key->digest] = $key;
+                expect($backend->consume($key, $short, 1)->accepted)->toBeTrue();
+            }
+        }
+        expect(count($keys))->toBe(6);
+        $shard = $directory . '/rl-fixed-v1-' . $shardId;
+        $files = [];
+        foreach (new DirectoryIterator($shard) as $entry) {
+            $name = $entry->getFilename();
+            if (str_ends_with($name, '.bucket')) {
+                $files[] = $entry->getPathname();
+            }
+        }
+        expect(count($files))->toBe(6);
+        [$active, $corrupt, $nonFile, $expiredA, $expiredB, $expiredC] = $files;
+
+        // Model a separate live policy and external storage faults without
+        // making any assertion about the backend's internal call order.
+        $liveRecord = $long->fingerprint . ':100000:110000:1';
+        if (file_put_contents($active, $liveRecord) !== strlen($liveRecord)
+            || file_put_contents($corrupt, 'damaged') !== 7
+            || !unlink($nonFile) || !mkdir($nonFile, 0700)) {
+            throw new RuntimeException('Cannot initialize mixed storage fixture.');
+        }
+        $clock->ms = 101_000;
+        expect($backend->pruneExpired(2))->toBe(2);
+        expect($backend->pruneExpired(2))->toBe(1);
+        expect($backend->pruneExpired(2))->toBe(0);
+        expect(is_file($expiredA))->toBeFalse();
+        expect(is_file($expiredB))->toBeFalse();
+        expect(is_file($expiredC))->toBeFalse();
+
+        $activeKey = $keys[basename($active, '.bucket')];
+        $corruptKey = $keys[basename($corrupt, '.bucket')];
+        $nonFileKey = $keys[basename($nonFile, '.bucket')];
+        expect($backend->inspect($activeKey, $long)->remaining)->toBe(0);
+        expect(fn () => $backend->consume($corruptKey, $short, 1))->toThrow(InvalidStoredStateException::class);
+        expect(fn () => $backend->consume($nonFileKey, $short, 1))->toThrow(InvalidStoredStateException::class);
+        expect(file_get_contents($corrupt))->toBe('damaged');
+        expect(is_dir($nonFile))->toBeTrue();
+
+        foreach ([$expiredA, $expiredB, $expiredC] as $file) {
+            expect($backend->consume($keys[basename($file, '.bucket')], $short, 1)->accepted)->toBeTrue();
+        }
+    });
+});
+
+it('does not persist a quota record during inspection or reset of an absent bucket', function (): void {
+    withFileBackendDirectory(function (string $directory): void {
+        $clock = new TestClock();
+        $backend = new FileBackend($directory, $clock);
+        $key = BucketKey::from('http', 'absent');
+        $policy = new FixedWindowPolicy(2, 1000);
+        $snapshot = $backend->inspect($key, $policy);
+        expect([$snapshot->limit, $snapshot->remaining, $snapshot->resetAfterMilliseconds])->toBe([2, 2, 0]);
+        $backend->reset($key, $policy);
+        expect(glob($directory . '/rl-fixed-v1-*/*.bucket'))->toBe([]);
+        expect($backend->pruneExpired(10))->toBe(0);
+        expect($backend->consume($key, $policy, 2)->accepted)->toBeTrue();
+        $backend->reset($key, $policy);
+        expect(glob($directory . '/rl-fixed-v1-*/*.bucket'))->toBe([]);
+        expect((new FileBackend($directory, $clock))->consume($key, $policy, 2)->accepted)->toBeTrue();
+    });
+});
