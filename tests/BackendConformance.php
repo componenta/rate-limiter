@@ -60,15 +60,33 @@ final class BackendConformance
      */
     public static function run(callable $fixture): int
     {
-        self::$checks = 0;
-        foreach ([
-            [new FixedWindowPolicy(4, 8), new FixedWindowPolicy(5, 8), 8, 8, 2, 8],
+        return self::runCases($fixture, [
+            self::fixedWindowCase(),
             [new SlidingWindowLogPolicy(4, 8), new SlidingWindowLogPolicy(5, 8), 8, 8, 2, 8],
             [new TokenBucketPolicy(4, 2, 4), new TokenBucketPolicy(5, 2, 4), 6, 2, 0, 8],
             [new GcraPolicy(4, 2, 4), new GcraPolicy(5, 2, 4), 6, 2, 0, 8],
             // A one-millisecond window is aligned for every valid initial instant.
             [new SlidingWindowCounterPolicy(4, 1), new SlidingWindowCounterPolicy(5, 1), 2, 2, 2, 2],
-        ] as [$policy, $changed, $initialReset, $retry, $afterRetry, $afterReset]) {
+        ]);
+    }
+
+    /** @param callable(): array{RateLimitBackendInterface, callable(int): void} $fixture */
+    public static function runFixedWindow(callable $fixture): int
+    {
+        return self::runCases($fixture, [self::fixedWindowCase()]);
+    }
+
+    /** @return array{FixedWindowPolicy, FixedWindowPolicy, int, int, int, int} */
+    private static function fixedWindowCase(): array
+    {
+        return [new FixedWindowPolicy(4, 8), new FixedWindowPolicy(5, 8), 8, 8, 2, 8];
+    }
+
+    /** Run only the explicitly supplied policy cases; full conformance still uses all five. */
+    private static function runCases(callable $fixture, array $cases): int
+    {
+        self::$checks = 0;
+        foreach ($cases as [$policy, $changed, $initialReset, $retry, $afterRetry, $afterReset]) {
             [$backend, $advance] = $fixture();
             $key = BucketKey::from('conformance', 'x');
             $other = BucketKey::from('conformance', 'y');
