@@ -1,6 +1,6 @@
 # Componenta Rate Limiter — design specification
 
-**Status:** original design specification, amended with the extended-policy semantics below. The core implementation follows these contracts; README and executable tests describe current capabilities. Redis, Cycle, file and HTTP adapters are separate follow-on scopes, not implemented or release-approved.
+**Status:** original design specification, amended with the extended-policy semantics below. The core implementation follows these contracts; README and executable tests describe current capabilities. Redis, Cycle and HTTP integration are separate scopes. The local-file fixed-window backend is being consolidated into the core on the unification branch; release approval remains separate.
 
 ## Objective and scope
 

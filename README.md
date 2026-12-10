@@ -1,6 +1,6 @@
 # Componenta Rate Limiter
 
-Framework-independent weighted rate limiting for PHP 8.4+ (64-bit). The core depends only on PSR-20. It includes a bounded, process-local backend and five policies. Redis, SQL and HTTP adapters are not included.
+Framework-independent weighted rate limiting for PHP 8.4+ (64-bit). The core depends only on PSR-20. It includes a bounded process-local backend, a shared local-filesystem fixed-window backend, and five policies. Redis, SQL and HTTP adapters are separate packages or scopes.
 
 ## Installation
 
@@ -33,6 +33,23 @@ if (!$result->accepted) {
 ```
 
 Reuse the backend and limiter. The in-memory backend cannot be cloned: a shallow copy would share its mutable state and expiry index. Native PHP serialization and deserialization of the live memory backend are unsupported and throw `LogicException` (including when reached through a containing object). Reconstruct the backend explicitly; serialized objects are not a quota persistence mechanism. The backend is **not shared across processes, PHP-FPM requests or workers**; use an externally shared atomic backend for distributed enforcement. A process restart discards memory state. Do not interrupt a backend operation with asynchronous PHP signal handlers that throw or invoke the backend, or reuse its state after an uncontrolled interruption such as out-of-memory termination. The in-memory backend is not an interruption-safe or durable transaction engine. The clock must return authoritative UTC-compatible instants and must not go backwards at millisecond resolution. No sleeps, reservations or automatic retries are performed.
+
+## Local filesystem backend
+
+```php
+use Componenta\RateLimiter\Backend\FileBackend;
+use Componenta\RateLimiter\Policy\FixedWindowPolicy;
+use Componenta\RateLimiter\RateLimiter;
+
+$backend = new FileBackend($directory, $clock);
+$limiter = new RateLimiter('http:v1', new FixedWindowPolicy(60, 60_000), $backend);
+```
+
+The directory must already exist, be private to cooperating application processes, and be readable and writable. The backend supports weighted fixed windows; other policies throw `UnsupportedPolicyException`. Quota persists across backend instances and cooperating processes that use the same local directory and clock. Use Redis or another supported shared backend across hosts. Stable shard locks and same-directory atomic file replacement require reliable local filesystem locking and rename semantics. Atomic visibility is not a power-loss durability guarantee. Do not fork or reenter a backend during an active operation.
+
+All workers must use a common nondecreasing authoritative clock. The backend rejects backward observations within an instance and observations earlier than a stored bucket's last accepted debit. It does not persist a global clock high-water mark across processes or restarts. An active policy mismatch is an error, not a reset. Malformed records fail closed. There is no implicit fallback or retry. Reuse the core namespace and key contracts; storage written by the old HTTP limiter is not read or migrated.
+
+Run `$backend->pruneExpired(128)` periodically outside request handling. It removes at most the specified number of expired records, skips busy shards and malformed records, preserves stable locks, and removes abandoned staging files under the corresponding lock. The removal bound is not a bound on directory entries examined, total staging files removed or execution time. Ordinary consume/inspect/reset do not scan directories. Monitor available disk space and cardinality; the backend does not impose a global bucket-count limit.
 
 ## Atomic composite limits
 
