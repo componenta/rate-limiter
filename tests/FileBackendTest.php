@@ -362,3 +362,69 @@ it('does not follow a symbolic-link bucket or modify the target', function (): v
         expect(file_get_contents($target))->toBe('untouched');
     });
 });
+
+it('preserves persisted quota when clock observation fails and recovers after the clock is restored', function (): void {
+    withFileBackendDirectory(function (string $directory): void {
+        $clock = new TestClock();
+        $clock->ms = 100_000;
+        $backend = new FileBackend($directory, $clock);
+        $key = BucketKey::from('http', 'client');
+        $policy = new FixedWindowPolicy(2, 1000);
+
+        expect($backend->consume($key, $policy, 1)->accepted)->toBeTrue();
+        $clock->fail = true;
+        expect(fn () => $backend->consume($key, $policy, 1))->toThrow(BackendFailureException::class);
+        expect(fn () => $backend->inspect($key, $policy))->toThrow(BackendFailureException::class);
+        expect(fn () => $backend->reset($key, $policy))->toThrow(BackendFailureException::class);
+        expect(fn () => $backend->pruneExpired(1))->toThrow(BackendFailureException::class);
+
+        $clock->fail = false;
+        $reopened = new FileBackend($directory, $clock);
+        expect($reopened->inspect($key, $policy)->remaining)->toBe(1);
+        expect($backend->consume($key, $policy, 1)->accepted)->toBeTrue();
+        expect($reopened->consume($key, $policy, 1)->accepted)->toBeFalse();
+    });
+});
+
+it('rejects invalid stored quota without changing it or masking the failure during maintenance', function (string $fields): void {
+    withFileBackendDirectory(function (string $directory) use ($fields): void {
+        $clock = new TestClock();
+        $clock->ms = 100_000;
+        $backend = new FileBackend($directory, $clock);
+        $key = BucketKey::from('http', 'client');
+        $policy = new FixedWindowPolicy(2, 1000);
+        expect($backend->consume($key, $policy, 1)->accepted)->toBeTrue();
+
+        // Simulate external storage corruption in an isolated fixture.
+        // The API contract is that corrupt state is not an absent bucket.
+        $file = onlyFileBackendBucket($directory);
+        $original = file_get_contents($file);
+        if ($original === false) {
+            throw new RuntimeException('Cannot read the fixture record.');
+        }
+        $corrupt = $policy->fingerprint . ':' . $fields;
+        if (file_put_contents($file, $corrupt) !== strlen($corrupt)) {
+            throw new RuntimeException('Cannot create the fixture record.');
+        }
+
+        expect(fn () => $backend->inspect($key, $policy))->toThrow(InvalidStoredStateException::class);
+        expect(fn () => $backend->consume($key, $policy, 1))->toThrow(InvalidStoredStateException::class);
+        expect(fn () => $backend->reset($key, $policy))->toThrow(InvalidStoredStateException::class);
+        expect($backend->pruneExpired(1))->toBe(0);
+        expect(file_get_contents($file))->toBe($corrupt);
+
+        if (file_put_contents($file, $original) !== strlen($original)) {
+            throw new RuntimeException('Cannot restore the fixture record.');
+        }
+        expect((new FileBackend($directory, $clock))->inspect($key, $policy)->remaining)->toBe(1);
+    });
+})->with([
+    'zero debit' => ['100000:101000:0'],
+    'noncanonical timestamp' => ['0100000:101000:1'],
+    'expiry equals observation' => ['100000:100000:1'],
+    'expiry outside exact integer range' => ['100000:4503599627370496:1'],
+    'debit outside exact integer range' => ['100000:101000:4503599627370496'],
+    'debit exceeds configured quota' => ['100000:101000:3'],
+    'inconsistent fixed-window deadline' => ['100000:101001:1'],
+    'unexpected trailing bytes' => ['100000:101000:1:extra'],
+]);
