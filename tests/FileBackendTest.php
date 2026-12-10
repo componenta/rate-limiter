@@ -47,3 +47,27 @@ it('persists weighted fixed-window quota across backend instances and admits at 
         expect([$accepted->accepted, $accepted->snapshot->remaining, $accepted->snapshot->resetAfterMilliseconds])->toBe([true, 0, 1001]);
     });
 });
+
+it('prunes expired file quota within the requested removal bound while preserving live quota', function (): void {
+    withFileBackendDirectory(function (string $directory): void {
+        $clock = new TestClock();
+        $clock->ms = 100_000;
+        $backend = new FileBackend($directory, $clock);
+        $short = new FixedWindowPolicy(1, 1000);
+        $long = new FixedWindowPolicy(1, 10_000);
+        $a = BucketKey::from('http', 'a');
+        $b = BucketKey::from('http', 'b');
+        $c = BucketKey::from('http', 'c');
+        expect($backend->consume($a, $short, 1)->accepted)->toBeTrue();
+        expect($backend->consume($b, $short, 1)->accepted)->toBeTrue();
+        expect($backend->consume($c, $long, 1)->accepted)->toBeTrue();
+        expect($backend->pruneExpired(1))->toBe(0);
+        $clock->ms = 101_000;
+        expect($backend->pruneExpired(1))->toBe(1);
+        expect($backend->pruneExpired(1))->toBe(1);
+        expect($backend->pruneExpired(1))->toBe(0);
+        expect($backend->inspect($c, $long)->remaining)->toBe(0);
+        expect($backend->consume($a, $short, 1)->accepted)->toBeTrue();
+        expect($backend->consume($b, $short, 1)->accepted)->toBeTrue();
+    });
+});
