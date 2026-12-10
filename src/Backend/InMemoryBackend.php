@@ -5,16 +5,14 @@ declare(strict_types=1);
 namespace Componenta\RateLimiter\Backend;
 
 use Componenta\RateLimiter\{AtomicMultiBucketBackendInterface, BucketKey, CompositeRateLimitResult, RateLimitBatch};
-use Componenta\RateLimiter\Exception\{BackendCapacityException, BackendFailureException, ClockRegressionException, InvalidStoredStateException, PolicyMismatchException, UnsupportedPolicyException};
-use Componenta\RateLimiter\Internal\{ExpiryIndex, Limits, Record, Transitions, WindowLog};
+use Componenta\RateLimiter\Exception\{BackendCapacityException, BackendFailureException, InvalidStoredStateException, PolicyMismatchException, UnsupportedPolicyException};
+use Componenta\RateLimiter\Internal\{ClockTime, ExpiryIndex, Limits, Record, Transitions, WindowLog};
 use Componenta\RateLimiter\Policy\{FixedWindowPolicy, GcraPolicy, SlidingWindowCounterPolicy, SlidingWindowLogPolicy, TokenBucketPolicy};
 use Componenta\RateLimiter\RateLimitBackendInterface;
 use Componenta\RateLimiter\RateLimitResult;
 use Componenta\RateLimiter\RateLimitSnapshot;
-use DateTimeImmutable;
 use LogicException;
 use Psr\Clock\ClockInterface;
-use Throwable;
 
 /** Bounded, process-local backend. Does not share quota across workers. */
 final class InMemoryBackend implements RateLimitBackendInterface, AtomicMultiBucketBackendInterface
@@ -168,29 +166,7 @@ final class InMemoryBackend implements RateLimitBackendInterface, AtomicMultiBuc
 
     private function time(int $horizon): int
     {
-        try {
-            $date = $this->clock->now();
-            // Read the native instant, not overridden formatting/accessor methods.
-            if ($date::class !== DateTimeImmutable::class) {
-                $date = DateTimeImmutable::createFromInterface($date);
-            }
-            $seconds = $date->getTimestamp();
-            $milliseconds = (int) $date->format('v');
-        } catch (Throwable $e) {
-            throw new BackendFailureException('Clock observation failed.', 0, $e);
-        }
-        if ($seconds < 0 || $seconds > intdiv(Limits::MAX, 1000)) {
-            throw new BackendFailureException('Clock is outside the supported time range.');
-        }
-        $now = $seconds * 1000 + $milliseconds;
-        if ($now > Limits::MAX - $horizon) {
-            throw new BackendFailureException('Clock plus recovery horizon exceeds the supported range.');
-        }
-        if ($now < $this->highWater) {
-            throw new ClockRegressionException('Clock moved backwards.');
-        }
-        $this->highWater = $now;
-        return $now;
+        return $this->highWater = ClockTime::observe($this->clock, $horizon, $this->highWater);
     }
 
     private function forget(string $digest): void
