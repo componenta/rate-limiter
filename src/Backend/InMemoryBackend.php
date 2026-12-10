@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Componenta\RateLimiter\Backend;
 
 use Componenta\RateLimiter\{AtomicMultiBucketBackendInterface, BucketKey, CompositeRateLimitResult, RateLimitBatch};
-use Componenta\RateLimiter\Exception\{BackendCapacityException, BackendFailureException, InvalidStoredStateException, PolicyMismatchException, UnsupportedPolicyException};
+use Componenta\RateLimiter\Exception\{BackendCapacityException, BackendFailureException, ClockRegressionException, InvalidStoredStateException, PolicyMismatchException, UnsupportedPolicyException};
 use Componenta\RateLimiter\Internal\{ClockTime, ExpiryIndex, Limits, Record, Transitions, WindowLog};
 use Componenta\RateLimiter\Policy\{FixedWindowPolicy, GcraPolicy, SlidingWindowCounterPolicy, SlidingWindowLogPolicy, TokenBucketPolicy};
 use Componenta\RateLimiter\RateLimitBackendInterface;
