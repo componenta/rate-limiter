@@ -21,11 +21,6 @@ use Psr\Clock\ClockInterface;
  */
 final class FileBackend implements RateLimitBackendInterface
 {
-    private const int TYPE_MASK = 0170000;
-    private const int TYPE_DIRECTORY = 0040000;
-    private const int TYPE_REGULAR = 0100000;
-    private const int TYPE_LINK = 0120000;
-
     private readonly string $directory;
     private int $highWater = 0;
     private bool $busy = false;
@@ -213,17 +208,10 @@ final class FileBackend implements RateLimitBackendInterface
     {
         $path = $this->shardPath($id);
         clearstatcache(true, $path);
-        $metadata = @lstat($path);
-        if ($metadata === false) {
-            // Another cooperating process can create this directory concurrently.
-            @mkdir($path, 0700);
-            clearstatcache(true, $path);
-            $metadata = @lstat($path);
-            if ($metadata === false) {
-                throw new BackendFailureException('Could not create rate limit shard.');
-            }
+        if (!is_dir($path) && !@mkdir($path, 0700) && !is_dir($path)) {
+            throw new BackendFailureException('Could not create rate limit shard.');
         }
-        if (($metadata['mode'] & self::TYPE_MASK) !== self::TYPE_DIRECTORY || !is_readable($path) || !is_writable($path)) {
+        if (is_link($path) || !is_readable($path) || !is_writable($path)) {
             throw new BackendFailureException('Rate limit shard must be a readable and writable directory.');
         }
         return $path;
@@ -245,8 +233,7 @@ final class FileBackend implements RateLimitBackendInterface
     {
         $path = $shard . DIRECTORY_SEPARATOR . '.lock';
         clearstatcache(true, $path);
-        $metadata = @lstat($path);
-        if ($metadata !== false && ($metadata['mode'] & self::TYPE_MASK) !== self::TYPE_REGULAR) {
+        if (is_link($path) || (file_exists($path) && !is_file($path))) {
             throw new BackendFailureException('Invalid rate limit lock file.');
         }
         $handle = @fopen($path, 'c+b');
@@ -277,15 +264,13 @@ final class FileBackend implements RateLimitBackendInterface
     private function read(string $file): ?Record
     {
         clearstatcache(true, $file);
-        $metadata = @lstat($file);
-        if ($metadata === false) {
-            return null;
-        }
-        $type = $metadata['mode'] & self::TYPE_MASK;
-        if ($type === self::TYPE_LINK) {
+        if (is_link($file)) {
             throw new InvalidStoredStateException('Rate limit bucket must not be a symbolic link.');
         }
-        if ($type !== self::TYPE_REGULAR) {
+        if (!file_exists($file)) {
+            return null;
+        }
+        if (!is_file($file)) {
             throw new InvalidStoredStateException('Invalid rate limit bucket file.');
         }
         $data = @file_get_contents($file, false, null, 0, 128);
