@@ -61,6 +61,96 @@ final class FileBackend implements RateLimitBackendInterface
         });
     }
 
+    /**
+     * Remove at most $maxBuckets expired records using a conservative clock
+     * snapshot. Skip busy shards and malformed records; never delete stable
+     * lock files. Abandoned staging files are removed under the same lock.
+     * This is maintenance work: the removal bound is not a scan-time bound.
+     */
+    public function pruneExpired(int $maxBuckets): int
+    {
+        Limits::positive($maxBuckets, 'maxBuckets');
+        $this->enter();
+        try {
+            $now = $this->time(0);
+            $removed = 0;
+            for ($i = 0; $i < 256; ++$i) {
+                $shard = $this->shardPath(sprintf('%02x', $i));
+                clearstatcache(true, $shard);
+                if (!is_dir($shard) || is_link($shard)) {
+                    continue;
+                }
+                $handle = $this->openLock($shard);
+                try {
+                    try {
+                        $entries = new \DirectoryIterator($shard);
+                    } catch (\UnexpectedValueException $e) {
+                        throw new BackendFailureException('Could not enumerate rate limit shard.', 0, $e);
+                    }
+                    foreach ($entries as $entry) {
+                        $name = $entry->getFilename();
+                        $temporary = str_starts_with($name, '.rl-');
+                        if (!$temporary && preg_match('/\A[0-9a-f]{64}\.bucket\z/', $name) !== 1) {
+                            continue;
+                        }
+                        $wouldBlock = 0;
+                        if (!@flock($handle, LOCK_EX | LOCK_NB, $wouldBlock)) {
+                            if ($wouldBlock === 1) {
+                                continue;
+                            }
+                            throw new BackendFailureException('Could not lock rate limit shard for maintenance.');
+                        }
+                        try {
+                            $file = $entry->getPathname();
+                            clearstatcache(true, $file);
+                            if (is_link($file) || !is_file($file)) {
+                                continue;
+                            }
+                            if ($temporary) {
+                                if (!@unlink($file)) {
+                                    throw new BackendFailureException('Could not remove abandoned rate limit file.');
+                                }
+                                continue;
+                            }
+                            try {
+                                $record = $this->read($file);
+                            } catch (InvalidStoredStateException) {
+                                // Corrupt quota is not evidence that the bucket is expired.
+                                continue;
+                            }
+                            if ($record === null || $record->expiresAt > $now) {
+                                continue;
+                            }
+                            if (!@unlink($file)) {
+                                throw new BackendFailureException('Could not remove expired rate limit record.');
+                            }
+                            if (++$removed === $maxBuckets) {
+                                return $removed;
+                            }
+                        } finally {
+                            if (!@flock($handle, LOCK_UN)) {
+                                throw new BackendFailureException('Could not release rate limit maintenance lock.');
+                            }
+                        }
+                    }
+                } finally {
+                    fclose($handle);
+                }
+            }
+            return $removed;
+        } finally {
+            $this->busy = false;
+        }
+    }
+
+    private function enter(): void
+    {
+        if ($this->busy) {
+            throw new BackendFailureException('Reentrant or overlapping file backend operation.');
+        }
+        $this->busy = true;
+    }
+
     private function fixedPolicy(FixedWindowPolicy|SlidingWindowCounterPolicy|SlidingWindowLogPolicy|TokenBucketPolicy|GcraPolicy $policy): FixedWindowPolicy
     {
         if (!$policy instanceof FixedWindowPolicy) {
@@ -95,10 +185,7 @@ final class FileBackend implements RateLimitBackendInterface
      */
     private function withLock(BucketKey $key, Closure $operation): mixed
     {
-        if ($this->busy) {
-            throw new BackendFailureException('Reentrant or overlapping file backend operation.');
-        }
-        $this->busy = true;
+        $this->enter();
         try {
             $shard = $this->shard(substr($key->digest, 0, 2));
             $handle = $this->lock($shard);
@@ -112,9 +199,14 @@ final class FileBackend implements RateLimitBackendInterface
         }
     }
 
+    private function shardPath(string $id): string
+    {
+        return rtrim($this->directory, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . 'rl-fixed-v1-' . $id;
+    }
+
     private function shard(string $id): string
     {
-        $path = rtrim($this->directory, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . 'rl-fixed-v1-' . $id;
+        $path = $this->shardPath($id);
         clearstatcache(true, $path);
         if (!is_dir($path) && !@mkdir($path, 0700) && !is_dir($path)) {
             throw new BackendFailureException('Could not create rate limit shard.');
@@ -128,6 +220,17 @@ final class FileBackend implements RateLimitBackendInterface
     /** @return resource */
     private function lock(string $shard)
     {
+        $handle = $this->openLock($shard);
+        if (!@flock($handle, LOCK_EX)) {
+            fclose($handle);
+            throw new BackendFailureException('Could not acquire rate limit lock.');
+        }
+        return $handle;
+    }
+
+    /** @return resource */
+    private function openLock(string $shard)
+    {
         $path = $shard . DIRECTORY_SEPARATOR . '.lock';
         clearstatcache(true, $path);
         if (is_link($path) || (file_exists($path) && !is_file($path))) {
@@ -136,10 +239,6 @@ final class FileBackend implements RateLimitBackendInterface
         $handle = @fopen($path, 'c+b');
         if ($handle === false) {
             throw new BackendFailureException('Could not open rate limit lock.');
-        }
-        if (!@flock($handle, LOCK_EX)) {
-            fclose($handle);
-            throw new BackendFailureException('Could not acquire rate limit lock.');
         }
         return $handle;
     }
