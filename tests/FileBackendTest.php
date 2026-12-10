@@ -341,8 +341,8 @@ it('rejects unexpected non-file bucket entries and does not erase them during pr
 });
 
 it('does not follow a symbolic-link bucket or modify the target', function (): void {
-    if (PHP_OS_FAMILY === 'Windows' || !function_exists('symlink')) {
-        test()->markTestSkipped('Requires POSIX symbolic-link support.');
+    if (!function_exists('symlink')) {
+        throw new RuntimeException('This filesystem conformance test requires native symbolic-link support.');
     }
     withFileBackendDirectory(function (string $directory): void {
         $clock = new TestClock();
