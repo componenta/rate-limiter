@@ -233,7 +233,7 @@ final class FileBackend implements RateLimitBackendInterface
     {
         $path = $shard . DIRECTORY_SEPARATOR . '.lock';
         clearstatcache(true, $path);
-        if (is_link($path) || (file_exists($path) && !is_file($path))) {
+        if (is_link($path) || (!is_file($path) && file_exists($path))) {
             throw new BackendFailureException('Invalid rate limit lock file.');
         }
         $handle = @fopen($path, 'c+b');
@@ -267,10 +267,10 @@ final class FileBackend implements RateLimitBackendInterface
         if (is_link($file)) {
             throw new InvalidStoredStateException('Rate limit bucket must not be a symbolic link.');
         }
-        if (!file_exists($file)) {
-            return null;
-        }
         if (!is_file($file)) {
+            if (!file_exists($file)) {
+                return null;
+            }
             throw new InvalidStoredStateException('Invalid rate limit bucket file.');
         }
         $data = @file_get_contents($file, false, null, 0, 128);
