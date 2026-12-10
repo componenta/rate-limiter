@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Componenta\RateLimiter\Backend;
 
-use Closure;
 use Componenta\RateLimiter\BucketKey;
 use Componenta\RateLimiter\Exception\{BackendFailureException, ClockRegressionException, InvalidStoredStateException, PolicyMismatchException, UnsupportedPolicyException};
 use Componenta\RateLimiter\Internal\{ClockTime, Limits, Record, Transitions};
@@ -21,7 +20,7 @@ use Psr\Clock\ClockInterface;
  */
 final class FileBackend implements RateLimitBackendInterface
 {
-    private readonly string $directory;
+    private readonly string $shardPrefix;
     private int $highWater = 0;
     private bool $busy = false;
 
@@ -31,7 +30,7 @@ final class FileBackend implements RateLimitBackendInterface
         if ($resolved === false || !is_dir($resolved) || !is_readable($resolved) || !is_writable($resolved)) {
             throw new InvalidArgumentException('Rate limit directory must exist and be readable and writable.');
         }
-        $this->directory = $resolved;
+        $this->shardPrefix = rtrim($resolved, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . 'rl-fixed-v1-';
     }
 
     public function consume(BucketKey $key, FixedWindowPolicy|SlidingWindowCounterPolicy|SlidingWindowLogPolicy|TokenBucketPolicy|GcraPolicy $policy, int $cost): RateLimitResult
@@ -48,17 +47,7 @@ final class FileBackend implements RateLimitBackendInterface
 
     public function reset(BucketKey $key, FixedWindowPolicy|SlidingWindowCounterPolicy|SlidingWindowLogPolicy|TokenBucketPolicy|GcraPolicy $policy): void
     {
-        $fixed = $this->fixedPolicy($policy);
-        $this->withLock($key, function (string $file) use ($fixed): void {
-            $now = $this->time($fixed->windowMilliseconds);
-            $record = $this->activeRecord($file, $fixed, $now);
-            if ($record !== null) {
-                Transitions::evaluate($fixed, $record, $fixed->fingerprint, $now, 0);
-                if (!@unlink($file)) {
-                    throw new BackendFailureException('Could not reset rate limit bucket.');
-                }
-            }
-        });
+        $this->evaluate($key, $this->fixedPolicy($policy), 0, reset: true);
     }
 
     /**
@@ -160,37 +149,25 @@ final class FileBackend implements RateLimitBackendInterface
     }
 
     /** @return array{RateLimitSnapshot, int} */
-    private function evaluate(BucketKey $key, FixedWindowPolicy $policy, int $cost): array
-    {
-        return $this->withLock($key, function (string $file) use ($policy, $cost): array {
-            $now = $this->time($policy->windowMilliseconds);
-            $record = $this->activeRecord($file, $policy, $now);
-            [$snapshot, $retry, $next] = Transitions::evaluate($policy, $record, $policy->fingerprint, $now, $cost);
-            if ($next !== null) {
-                $this->write($file, $next);
-            }
-            return [$snapshot, $retry];
-        });
-    }
-
-    private function time(int $horizon): int
-    {
-        return $this->highWater = ClockTime::observe($this->clock, $horizon, $this->highWater);
-    }
-
-    /**
-     * @template T
-     * @param Closure(string): T $operation
-     * @return T
-     */
-    private function withLock(BucketKey $key, Closure $operation): mixed
+    private function evaluate(BucketKey $key, FixedWindowPolicy $policy, int $cost, bool $reset = false): array
     {
         $this->enter();
         try {
             $shard = $this->shard(substr($key->digest, 0, 2));
             $handle = $this->lock($shard);
             try {
-                return $operation($shard . DIRECTORY_SEPARATOR . $key->digest . '.bucket');
+                $file = $shard . DIRECTORY_SEPARATOR . $key->digest . '.bucket';
+                $now = $this->time($policy->windowMilliseconds);
+                $record = $this->activeRecord($file, $policy, $now);
+                [$snapshot, $retry, $next] = Transitions::evaluate($policy, $record, $policy->fingerprint, $now, $cost);
+                if ($reset) {
+                    if ($record !== null && !@unlink($file)) {
+                        throw new BackendFailureException('Could not reset rate limit bucket.');
+                    }
+                } elseif ($next !== null) {
+                    $this->write($file, $next);
+                }
+                return [$snapshot, $retry];
             } finally {
                 fclose($handle);
             }
@@ -199,9 +176,14 @@ final class FileBackend implements RateLimitBackendInterface
         }
     }
 
+    private function time(int $horizon): int
+    {
+        return $this->highWater = ClockTime::observe($this->clock, $horizon, $this->highWater);
+    }
+
     private function shardPath(string $id): string
     {
-        return rtrim($this->directory, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . 'rl-fixed-v1-' . $id;
+        return $this->shardPrefix . $id;
     }
 
     private function shard(string $id): string
