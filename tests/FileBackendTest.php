@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 use Componenta\RateLimiter\Backend\FileBackend;
 use Componenta\RateLimiter\BucketKey;
-use Componenta\RateLimiter\Exception\{BackendFailureException, ClockRegressionException, InvalidStoredStateException, PolicyMismatchException, UnsupportedPolicyException};
+use Componenta\RateLimiter\Exception\{BackendFailureException, ClockRegressionException, InvalidStoredStateException, UnsupportedPolicyException};
 use Componenta\RateLimiter\Policy\TokenBucketPolicy;
 use Componenta\RateLimiter\Tests\BackendConformance;
 use Componenta\RateLimiter\Policy\FixedWindowPolicy;
@@ -256,5 +256,109 @@ PHP;
                 proc_close($process);
             }
         }
+    });
+});
+
+it('binds relative storage paths at construction', function (): void {
+    withFileBackendDirectory(function (string $directory): void {
+        $cwd = getcwd();
+        if ($cwd === false || !chdir(dirname($directory))) {
+            throw new RuntimeException('Cannot establish working directory fixture.');
+        }
+        try {
+            $clock = new TestClock();
+            $clock->ms = 100_000;
+            $backend = new FileBackend(basename($directory), $clock);
+            $key = BucketKey::from('http', 'client');
+            $policy = new FixedWindowPolicy(1, 1000);
+            expect($backend->consume($key, $policy, 1)->accepted)->toBeTrue();
+            if (!chdir($directory)) {
+                throw new RuntimeException('Cannot change fixture working directory.');
+            }
+            expect($backend->consume($key, $policy, 1)->accepted)->toBeFalse();
+        } finally {
+            chdir($cwd);
+        }
+    });
+});
+
+it('rejects reentrant clock callbacks and releases the operation guard on failure', function (): void {
+    withFileBackendDirectory(function (string $directory): void {
+        $clock = new class implements \Psr\Clock\ClockInterface {
+            public ?Closure $callback = null;
+            public function now(): DateTimeImmutable
+            {
+                if ($this->callback !== null) {
+                    ($this->callback)();
+                }
+                return new DateTimeImmutable('@100');
+            }
+        };
+        $backend = new FileBackend($directory, $clock);
+        $key = BucketKey::from('http', 'client');
+        $policy = new FixedWindowPolicy(1, 1000);
+        $clock->callback = static fn () => $backend->inspect($key, $policy);
+        expect(fn () => $backend->consume($key, $policy, 1))->toThrow(BackendFailureException::class);
+        $clock->callback = null;
+        expect($backend->inspect($key, $policy)->remaining)->toBe(1);
+        expect($backend->consume($key, $policy, 1)->accepted)->toBeTrue();
+    });
+});
+
+it('rejects invalid lock paths without changing the existing quota', function (): void {
+    withFileBackendDirectory(function (string $directory): void {
+        $clock = new TestClock();
+        $clock->ms = 100_000;
+        $backend = new FileBackend($directory, $clock);
+        $key = BucketKey::from('http', 'client');
+        $policy = new FixedWindowPolicy(2, 1000);
+        expect($backend->consume($key, $policy, 1)->accepted)->toBeTrue();
+        $lockPath = dirname(onlyFileBackendBucket($directory)) . '/.lock';
+        unlink($lockPath);
+        mkdir($lockPath);
+        expect(fn () => $backend->consume($key, $policy, 1))->toThrow(BackendFailureException::class);
+        rmdir($lockPath);
+        expect($backend->inspect($key, $policy)->remaining)->toBe(1);
+    });
+});
+
+it('rejects unexpected non-file bucket entries and does not erase them during pruning', function (): void {
+    withFileBackendDirectory(function (string $directory): void {
+        $clock = new TestClock();
+        $clock->ms = 100_000;
+        $backend = new FileBackend($directory, $clock);
+        $key = BucketKey::from('http', 'client');
+        $policy = new FixedWindowPolicy(1, 1000);
+        expect($backend->consume($key, $policy, 1)->accepted)->toBeTrue();
+        $file = onlyFileBackendBucket($directory);
+        unlink($file);
+        mkdir($file);
+        $clock->ms = 101_000;
+        expect($backend->pruneExpired(1))->toBe(0);
+        expect(is_dir($file))->toBeTrue();
+        expect(fn () => $backend->consume($key, $policy, 1))->toThrow(InvalidStoredStateException::class);
+    });
+});
+
+it('does not follow a symbolic-link bucket or modify the target', function (): void {
+    if (PHP_OS_FAMILY === 'Windows' || !function_exists('symlink')) {
+        test()->markTestSkipped('Requires POSIX symbolic-link support.');
+    }
+    withFileBackendDirectory(function (string $directory): void {
+        $clock = new TestClock();
+        $clock->ms = 100_000;
+        $backend = new FileBackend($directory, $clock);
+        $key = BucketKey::from('http', 'client');
+        $policy = new FixedWindowPolicy(1, 1000);
+        expect($backend->consume($key, $policy, 1)->accepted)->toBeTrue();
+        $file = onlyFileBackendBucket($directory);
+        $target = $directory . '/unrelated-file';
+        file_put_contents($target, 'untouched');
+        unlink($file);
+        expect(symlink($target, $file))->toBeTrue();
+        $clock->ms = 101_000;
+        expect($backend->pruneExpired(1))->toBe(0);
+        expect(fn () => $backend->consume($key, $policy, 1))->toThrow(InvalidStoredStateException::class);
+        expect(file_get_contents($target))->toBe('untouched');
     });
 });
