@@ -48,7 +48,7 @@ jobs:
       - run: composer test:mutation
 
   file-backend-windows:
-    if: github.ref == 'refs/heads/refactor/shared-contracts-20261212'
+    if: github.ref == 'refs/heads/dev'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
