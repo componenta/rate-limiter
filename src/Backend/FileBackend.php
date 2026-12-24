@@ -78,7 +78,9 @@ final class FileBackend implements RateLimitBackendInterface
                     }
                     foreach ($entries as $entry) {
                         $name = $entry->getFilename();
-                        $temporary = str_starts_with($name, '.rl-');
+                        // Windows tempnam() keeps three prefix characters and appends a hexadecimal ID and .tmp.
+                        $temporary = str_starts_with($name, '.rl-')
+                            || (PHP_OS_FAMILY === 'Windows' && preg_match('/\A\.rl[0-9a-fA-F]{1,4}\.tmp\z/', $name) === 1);
                         if (!$temporary && preg_match('/\A[0-9a-f]{64}\.bucket\z/', $name) !== 1) {
                             continue;
                         }

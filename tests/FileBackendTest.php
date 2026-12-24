@@ -162,6 +162,12 @@ it('skips locked shards and removes abandoned staging files only after release',
         $shard = dirname($file);
         $stage = $shard . '/.rl-orphan';
         file_put_contents($stage, 'abandoned');
+        $nativeStage = tempnam($shard, '.rl-');
+        if ($nativeStage === false) {
+            throw new RuntimeException('Cannot create staging fixture.');
+        }
+        $other = $shard . '/.rlstate.tmp';
+        file_put_contents($other, 'keep');
         $lockPath = $shard . '/.lock';
         $lock = fopen($lockPath, 'c+b');
         if ($lock === false) {
@@ -173,11 +179,14 @@ it('skips locked shards and removes abandoned staging files only after release',
             expect($backend->pruneExpired(2))->toBe(0);
             expect(is_file($file))->toBeTrue();
             expect(is_file($stage))->toBeTrue();
+            expect(is_file($nativeStage))->toBeTrue();
         } finally {
             fclose($lock);
         }
         expect($backend->pruneExpired(2))->toBe(1);
         expect(is_file($stage))->toBeFalse();
+        expect(is_file($nativeStage))->toBeFalse();
+        expect(file_get_contents($other))->toBe('keep');
         expect(is_file($lockPath))->toBeTrue();
         expect($backend->consume($key, $policy, 1)->accepted)->toBeTrue();
     });
@@ -355,7 +364,13 @@ it('does not follow a symbolic-link bucket or modify the target', function (): v
         $target = $directory . '/unrelated-file';
         file_put_contents($target, 'untouched');
         unlink($file);
-        expect(symlink($target, $file))->toBeTrue();
+        // Windows grants file symlink creation separately from directory write access.
+        $linked = PHP_OS_FAMILY === 'Windows' ? @symlink($target, $file) : symlink($target, $file);
+        if (!$linked && PHP_OS_FAMILY === 'Windows'
+            && str_contains(error_get_last()['message'] ?? '', 'Permission denied')) {
+            test()->markTestSkipped('Windows did not grant permission to create a file symlink.');
+        }
+        expect($linked)->toBeTrue();
         $clock->ms = 101_000;
         expect($backend->pruneExpired(1))->toBe(0);
         expect(fn () => $backend->consume($key, $policy, 1))->toThrow(InvalidStoredStateException::class);
